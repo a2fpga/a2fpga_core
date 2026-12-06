@@ -2,9 +2,9 @@
 
 ## Documentation
 
-- Gowin Software EDA IDE User Guide: https://cdn.gowinsemi.com.cn/SUG100E.pdf
-- Gowin Software Tcl Commands User Guide: https://cdn.gowinsemi.com.cn/SUG1220E.pdf
-- Gowin Software Quick Start Guide: https://cdn.gowinsemi.com.cn/SUG918E.pdf
+- Gowin Software EDA IDE User Guide: https://eda.gowinsemi.cn/SUG100E.pdf
+- Gowin Software Tcl Commands User Guide: https://eda.gowinsemi.cn/SUG1220E.pdf
+- Gowin Software Quick Start Guide: https://eda.gowinsemi.cn/SUG918E.pdf
 
 ## Getting The Software
 
@@ -12,19 +12,19 @@ As of 6/12/26, the direct links to the Gowin Software via their CDN are the ones
 
 Full Edition (Requires License and Registration with Gowin)
 
-- Windows V1.9.12.02 SP2: https://cdn.gowinsemi.com.cn/Gowin_V1.9.12.02_SP2_x64_win.zip
+- Windows V1.9.12.02 SP2: https://eda.gowinsemi.cn/Gowin_V1.9.12.02_SP2_x64_win.zip
 
-- Linux V1.9.12.02 SP2: https://cdn.gowinsemi.com.cn/Gowin_V1.9.12.02_SP2_linux.tar.gz
+- Linux V1.9.12.02 SP2: https://eda.gowinsemi.cn/Gowin_V1.9.12.02_SP2_linux.tar.gz
 
-- Mac V1.9.12.02 SP2: https://cdn.gowinsemi.com.cn/Gowin_V1.9.12.02_SP2_macOS.dmg
+- Mac V1.9.12.02 SP2: https://eda.gowinsemi.cn/Gowin_V1.9.12.02_SP2_macOS.dmg
 
 Education (No License Required):
 
-- Mac V1.9.11.03 Education: https://cdn.gowinsemi.com.cn/Gowin_V1.9.11.03Education_macOS.dmg
+- Mac V1.9.11.03 Education: https://eda.gowinsemi.cn/Gowin_V1.9.11.03Education_macOS.dmg
 
-- Linux V1.9.11.03 Education: https://cdn.gowinsemi.com.cn/Gowin_V1.9.11.03_Education_Linux.tar.gz
+- Linux V1.9.11.03 Education: https://eda.gowinsemi.cn/Gowin_V1.9.11.03_Education_Linux.tar.gz
 
-- Windows V1.9.11.03 Education: https://cdn.gowinsemi.com.cn/Gowin_V1.9.11.03_Education_x64_win.zip
+- Windows V1.9.11.03 Education: https://eda.gowinsemi.cn/Gowin_V1.9.11.03_Education_x64_win.zip
 
 All parts currently used by A2FPGA boards should build with the education version.
 

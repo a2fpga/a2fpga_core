@@ -9,7 +9,7 @@
 #              "syn" (synthesis only)
 #
 # Environment:
-#   GW_SH     path to gw_sh (default: macOS GowinIDE location)
+#   GW_SH     path to gw_sh (default: macOS GowinIDE.app, or gw_sh on PATH / /opt/gowin/IDE/bin/gw_sh on Linux)
 #   GPRJ      project file name to use when a board dir has more than one
 #             .gprj (e.g. GPRJ=a2n20v2_enhanced_dualrate.gprj); default is
 #             the first one alphabetically
@@ -24,7 +24,28 @@
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-GW_SH="${GW_SH:-/Applications/GowinIDE.app/Contents/Resources/Gowin_EDA/IDE/bin/gw_sh}"
+if [[ -z "${GW_SH:-}" ]]; then
+    case "$(uname -s)" in
+        Darwin) GW_SH=/Applications/GowinIDE.app/Contents/Resources/Gowin_EDA/IDE/bin/gw_sh ;;
+        *)      GW_SH="$(command -v gw_sh || echo /opt/gowin/IDE/bin/gw_sh)" ;;
+    esac
+fi
+
+# Linux: gw_sh is a Qt app even headless. Without a platform it aborts ("no Qt
+# platform plugin could be initialized"), and desktop session vars pull in
+# system Qt plugins (ibus/accessibility) built against a different Qt than the
+# one Gowin bundles ("Cannot mix incompatible Qt library"). Run it offscreen
+# with those cleared. (Also: Gowin's bundled IDE/lib/libfreetype.so.6 must be
+# moved aside on Ubuntu 24.04 — see docs/setup-gowin-cli.md.)
+if [[ "$(uname -s)" == "Linux" ]]; then
+    export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-offscreen}"
+    unset QT_IM_MODULE QT_ACCESSIBILITY
+    # Gowin's Linux gw_sh has a bogus compiled-in Tcl library path
+    # (./tcl8.6.5/library), so script-defined commands such as `clock` (used by
+    # prebuild.tcl) are missing. Point it at the copy Gowin bundles.
+    gw_tcl_lib="$(dirname "$GW_SH")/../lib/tcl8.6"
+    [[ -z "${TCL_LIBRARY:-}" && -f "$gw_tcl_lib/init.tcl" ]] && export TCL_LIBRARY="$gw_tcl_lib"
+fi
 
 board="${1:-}"
 stage="${2:-all}"
@@ -90,7 +111,9 @@ if [[ "$stage" == "all" ]]; then
         exit 4
     fi
     # A pre-existing bitstream from an earlier build must not pass as success.
-    fs_mtime="$(stat -f %m "$fs" 2>/dev/null || stat -c %Y "$fs" 2>/dev/null)"
+    # GNU stat first: on Linux `stat -f` means "filesystem status" and succeeds
+    # with junk output, so the BSD form must only be the fallback (macOS).
+    fs_mtime="$(stat -c %Y "$fs" 2>/dev/null || stat -f %m "$fs" 2>/dev/null)"
     if [[ -n "$fs_mtime" && "$fs_mtime" -lt "$start_epoch" ]]; then
         echo "!! Bitstream is STALE (predates this build) — the run did not produce a new one."
         exit 4

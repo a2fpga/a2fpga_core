@@ -25,20 +25,22 @@ Detect what's installed and guide the user through installing what's missing. Re
 
 Detect:
 ```bash
-command -v gw_sh || ls /Applications/GowinIDE.app/Contents/Resources/Gowin_EDA/IDE/bin/gw_sh 2>/dev/null
+command -v gw_sh || ls /Applications/GowinIDE.app/Contents/Resources/Gowin_EDA/IDE/bin/gw_sh /opt/gowin/IDE/bin/gw_sh 2>/dev/null
 ```
 - **Missing:** offer to download/install the Gowin **Education** edition (no license; builds every
   board here). Links are in [tools/README.md](../../../tools/README.md#getting-the-software)
   (current as of the date noted there). Confirm before downloading/installing.
 - **macOS:** the CLI binaries need a one-time patch — run `tools/gowin_cli_fix_macos.sh` (no sudo).
   See [docs/setup-gowin-cli.md](../../../docs/setup-gowin-cli.md#2-macos-one-time-fix-required).
+- **Linux:** unpack to `/opt/gowin`, then move the bundled `IDE/lib/libfreetype.so.6` aside —
+  see [docs/setup-gowin-cli.md](../../../docs/setup-gowin-cli.md#2b-linux-ubuntu-2404-notes).
 - **Verify** it actually builds: `tools/build.sh a2n20v2 syn` (synthesis-only smoke test). A clean
   run confirms the toolchain works.
 
 ## Step 3 — openFPGALoader (required to flash hardware)
 
 Detect: `openFPGALoader --version` (or `openfpgaloader`).
-- **Missing:** macOS → offer `brew install openfpgaloader`.
+- **Missing:** macOS → offer `brew install openfpgaloader`; Ubuntu/Debian → `sudo apt install openfpgaloader`.
 - **Present but old:** newer A2FPGA boards need recent board support (e.g. `-c esp32s3`); if the
   version looks old, offer `brew upgrade openfpgaloader`. Report the version and let the user decide.
 
