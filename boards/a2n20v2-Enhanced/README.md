@@ -134,39 +134,45 @@ board booted normally; redo the button sequence).
 **Step 2 — flash** (from `boards/a2n20v2-Enhanced/src/a2n20_bl616/`):
 
 ```
-./tools/a2n20-mcu-program --stage2 \
+./tools/a2n20-mcu-program --install \
     --firmware firmware_host/build/build_out/a2n20_bl616_host_bl616.bin \
     --port /dev/cu.usbmodemXXXX --non-interactive --verify-flash
 ```
 
-Wait for both `[OK] Stage 2 flashed successfully` and
-`[OK] verified … bytes at 0x40000 match the image`. The `--verify-flash`
-read-back is your proof it worked — the host firmware is invisible over USB
-once running, so there's no other way to confirm from the PC side.
+`--install` reads the chip's eFuse security state from the BootROM and puts
+the firmware where *your* board can boot it. This matters — the two board
+types need different layouts, and the wrong one fails silently:
 
-**If the board does nothing after flashing Stage 2** (power-cycles back
-into the Bouffalo boot device, no FPGA activity): your board's first-stage
-bootloader at `0x0` is missing, damaged, or is an early Sipeed release
-that cannot chain-load firmware from `0x40000`. Fix it by restoring the
-correct Stage 1 — from boot mode:
+- **Fused** boards (most retail Tang Nano 20Ks; the BootROM requires an
+  AES-encrypted image at `0x0`) keep Sipeed's
+  `bl616_fpga_partner_20kNano.bin` as Stage 1 and take the firmware at
+  `0x40000`, which Stage 1 chain-loads. Reflashing Stage 1 also upgrades
+  early Sipeed releases that predate chain-load support.
+- **Unfused** boards *reject* that encrypted image. Their only usable Stage 1
+  is the plaintext `friend_20k_bl616.bin`, which is a bare FT2232D emulator
+  with **no chain-loader** — so the firmware goes at `0x0` instead. Putting
+  it at `0x40000` on these boards verifies perfectly and never runs.
 
-```
-./tools/a2n20-mcu-program --stage1 --port /dev/cu.usbmodemXXXX --non-interactive --verify-flash
-```
+Wait for the `[OK] … flashed successfully` and `[OK] verified … bytes …
+match the image` lines. The `--verify-flash` read-back is your proof the
+write landed — but note it only proves the bytes are *in flash*, not that
+they will *run*. Confirm that on the Apple II (step 3).
 
-With no path, `--stage1` reads the chip's eFuse security state from the
-BootROM and picks the right image automatically: **fused** boards (most
-retail Tang Nano 20Ks — the BootROM requires an AES-encrypted image) get
-Sipeed's `bl616_fpga_partner_20kNano.bin`, **unfused** boards (which
-*reject* that encrypted image) get the plaintext `friend_20k_bl616.bin`.
-Then flash Stage 2 as above. When reporting problems, include the
-`eFuse state: …  boot_info=…` line the tool prints — it tells us exactly
-what kind of board you have.
+When reporting problems, include the `eFuse state: …  boot_info=…` line the
+tool prints — it tells us exactly what kind of board you have.
 
 **Step 3 — run it:** disconnect the board from the computer entirely and
-power it **in the Apple II with no PC attached**. The MCU firmware only
-starts when no computer is enumerating the BL616 (that's what lets step 1
-of the FPGA flash work).
+power it **in the Apple II with no PC attached**. Success is a **green**
+status LED, with SELECT on the gamepad opening the OSD menu.
+
+On a **fused** board the MCU firmware only starts when no computer is
+enumerating the BL616 — Stage 1 decides at power-on whether to hand off, so
+"connect the PC first, then power on" is what keeps JTAG available. On an
+**unfused** board there is no Stage 1 to make that choice: the firmware runs
+every time, and `openFPGALoader` can no longer reach the board at all. Update
+its FPGA from the OSD **FPGA UPDATE** menu instead, using the Gowin `.bin`
+(`tools/fs2bin` derives one from a `.fs`). Boot mode via the UPDATE button
+always works, so the board can be reflashed from a PC at any time.
 
 ### Updating the MCU from the USB stick (no PC)
 

@@ -216,15 +216,29 @@ Sipeed's troubleshooting confirms: "abnormal efuse content on the BL616" indicat
 
 **Stage 2 approach (flash at 0x40000)**:
 - **Fused boards**: Stage 1 (`bl616_fpga_partner`) validates against eFuse, boots normally, chain-loads our Stage 2. Works.
-- **Unfused boards**: Stage 1 fails eFuse validation, shows "Bouffalo CDC DEMO" instead of FT2232. Stage 2 is never reached. Does NOT work with Sipeed's encrypted Stage 1.
-- **Unfused workaround**: Use unencrypted Stage 1 from `friend_20k` (MiSTeryNano). This provides JTAG/UART bridge without eFuse validation and can chain-load Stage 2.
+- **Unfused boards**: **Does not work at all.** Sipeed's encrypted Stage 1 fails eFuse validation and shows "Bouffalo CDC DEMO" instead of FT2232, so Stage 2 is never reached. Substituting `friend_20k` does not rescue it either — see below.
+
+> **`friend_20k` cannot chain-load Stage 2.** An earlier revision of this
+> document claimed it could. That was an inference, written before any
+> unfused hardware was available to test, and it is **wrong**.
+> `friend_20k_bl616.bin` is a build of Sipeed's `bl616_ft2232d_emulator`
+> solution — a pure FT2232D emulator with no second-stage loader. Anything
+> written to 0x40000 on an unfused board is unreachable.
+>
+> Verified on hardware 2026-07-26 on a new unfused Tang Nano 20K
+> (`sign=0, encrypt=0`): `friend_20k` at 0x0 and the USB-host firmware at
+> 0x40000 were both flashed and then read back over the BootROM. Both
+> matched their source images byte-for-byte (firmware sha256
+> `a8366db1…`, all 308864 bytes) and the firmware still never ran. Field
+> signature: FPGA works and the Apple II reaches its `Apple ][` prompt,
+> status LED flashes blue then goes dark, no OSD.
 
 **Standalone approach (flash at 0x0)**:
 - **Fused boards**: Open question — eFuse secure boot may reject unsigned firmware at address 0x0. Needs testing.
-- **Unfused boards**: Works — ROM bootloader loads any valid firmware from flash.
-- **Trade-off**: Loses Sipeed JTAG unless we implement our own.
+- **Unfused boards**: **The only approach that works.** The mask-ROM bootloader loads any valid plaintext firmware from 0x0.
+- **Trade-off**: replaces the FT2232 bridge, so `openFPGALoader` can no longer reach the board. The USB-host build in particular presents *no* USB device at all (it owns the OTG port as a host — `firmware_host/main.c`), so the board looks absent to a PC even when it is running perfectly. Boot mode via the UPDATE button still works, so nothing is stranded, and FPGA bitstream updates move to the OSD "FPGA UPDATE" menu (`firmware_host/fpgaupdate.c`), which takes the Gowin **`.bin`** rather than the `.fs`.
 
-**Recommended approach**: Target Stage 2 (0x40000) as primary. Provide instructions for unfused boards to use unencrypted Stage 1. Also produce standalone (0x0) image as fallback.
+**Recommended approach**: branch on the eFuse state, which is the only reliable discriminator — `a2n20-mcu-program --install` does this automatically. Fused boards get Stage 1 at 0x0 plus firmware at 0x40000; unfused boards get firmware at 0x0. There is deliberately no single command that is correct for both.
 
 ### Recovery Procedures
 
@@ -320,11 +334,21 @@ recovery.
 ### For End Users with Unfused Boards
 
 1. Enter boot mode (UPDATE button)
-2. Restore Stage 1: `a2n20-mcu-program --stage1` (auto-selects the
-   plaintext `friend_20k` — the encrypted partner image cannot boot here)
-3. Flash a2n20 firmware at address `0x40000` (`--stage2`)
-4. Power cycle
-5. Verify as above
+2. Install the firmware at address `0x0`:
+   `a2n20-mcu-program --install --firmware <fw.bin>`
+3. Power cycle
+4. Verify **on the Apple II**, not from the PC — a working USB-host install
+   presents no USB device. Green status LED, SELECT opens the OSD menu.
+
+Do **not** flash a Stage 1 plus firmware at `0x40000` here. `friend_20k` has
+no chain-loader, so that layout verifies perfectly and never boots (see
+"Impact on Deployment Strategy" above). `--install` refuses the combination
+on unfused boards for this reason.
+
+After this the board has no FT2232 bridge, so `openFPGALoader` cannot reach
+it. Update the FPGA from the OSD "FPGA UPDATE" menu using the Gowin `.bin`
+(`tools/fs2bin` derives one from a `.fs`). Boot mode still works for MCU
+reflashing at any time.
 
 ### Rollback / Recovery
 
