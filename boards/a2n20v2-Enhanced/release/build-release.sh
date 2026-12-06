@@ -162,7 +162,12 @@ say "  all .bin names fit"
 
 # GitHub release page text: not part of the zip, written next to it.
 COMMIT="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)"
-if ! git -C "$REPO" diff --quiet HEAD -- 2>/dev/null; then COMMIT="$COMMIT (with uncommitted changes)"; fi
+# Flag source edits only: building rewrites tracked outputs (bitstreams, the
+# build timestamp, MCU build_out), which says nothing about the source.
+if ! git -C "$REPO" diff --quiet HEAD -- . ':!**/impl/**' ':!**/datetime.svh' \
+        ':!**/build_out/**' 2>/dev/null; then
+    COMMIT="$COMMIT (with uncommitted changes)"
+fi
 sed -e "s/@RELEASE_DATE@/$DATE/g" -e "s/@RELEASE_COMMIT@/$COMMIT/g" \
     "$RELSRC/RELEASE-NOTES.md" > "$OUTDIR/$NAME-RELEASE-NOTES.md"
 grep -q "@RELEASE_" "$OUTDIR/$NAME-RELEASE-NOTES.md" && die "unsubstituted placeholder in release notes"
