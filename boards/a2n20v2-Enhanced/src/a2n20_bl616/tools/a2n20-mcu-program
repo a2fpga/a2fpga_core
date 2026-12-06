@@ -3,18 +3,37 @@
 
 Programs the BL616 microcontroller on the Tang Nano 20K board with
 A2N20 firmware. Pre-detects board state (fused/unfused/bricked) and
-chooses the optimal flash strategy automatically.
+can choose a flash strategy automatically.
 
-Default behavior:
+Recommended for installs and updates:
+  --install --firmware PATH
+
+  Probes the board's eFuse state over the BootROM and installs the
+  firmware where that board can actually boot it:
+
+    fused   -> Sipeed Stage 1 at 0x0 + firmware at 0x40000 (chain-loaded)
+    unfused -> firmware at 0x0 (no unfused Stage 1 can chain-load)
+
+  There is deliberately no single address that works on both. Flashing
+  an unfused board at 0x40000 verifies perfectly and never runs, because
+  friend_20k — the only Stage 1 that boots on unfused silicon — has no
+  chain-loader. See --help for the full explanation.
+
+Explicit modes:
+  --stage1 [PATH]   Flash image at 0x0
+  --stage2 [PATH]   Flash image at 0x40000
+  --stage1 + --stage2  Flash both addresses (refused on unfused boards
+                       unless --force; that layout cannot boot there)
+
+Auto-detect (no arguments):
   1. Detect what's currently running on the board
   2. Choose flash strategy based on board state
   3. Enter boot mode and flash
   4. Verify firmware is running
 
-Manual overrides:
-  --stage1 [PATH]   Force flash image at 0x0
-  --stage2 [PATH]   Force flash image at 0x40000
-  --stage1 + --stage2  Flash both addresses
+  Convenient during development, but it identifies the board from its USB
+  product string rather than the eFuse state, so it cannot tell a working
+  USB-host install from an absent board. Prefer --install.
 
 Dependencies:
   pip install bflb-iot-tool   (also installs pyserial)
@@ -30,7 +49,37 @@ import sys
 import tempfile
 import time
 
-from serial.tools import list_ports
+# pyserial arrives as a dependency of bflb-iot-tool. Defer the failure to a
+# clear message instead of a traceback: a bare --help on a fresh machine is the
+# first thing most people run, and a traceback there reads as a broken download.
+try:
+    from serial.tools import list_ports
+except ImportError:
+    list_ports = None
+
+_MISSING_PYSERIAL = """\
+ERROR: Python module 'serial' (pyserial) is not installed.
+
+  This is a missing dependency on this computer, NOT a problem with your
+  board or a corrupt download.
+
+  Install it, along with the flashing tool, into a Python 3.12-or-older
+  virtual environment:
+
+      python3.12 -m venv ~/.a2n20-venv
+      ~/.a2n20-venv/bin/pip install bflb-iot-tool
+      ~/.a2n20-venv/bin/python3 <this-script> ...
+
+  Python 3.13+ will not work: bflb-iot-tool imports telnetlib, which was
+  removed from the standard library in 3.13.
+"""
+
+
+def require_pyserial():
+    if list_ports is None:
+        sys.stdout.flush()   # keep the banner ahead of the error when piped
+        print(_MISSING_PYSERIAL, file=sys.stderr)
+        sys.exit(2)
 
 # Flash addresses
 ADDR_STAGE1 = "0x0"
@@ -137,12 +186,56 @@ def prompt(msg="Press Enter when ready..."):
 
 # --- Dependency checks ---
 
+def bflb_exe():
+    """Path to the bflb-iot-tool CLI, or None.
+
+    Look next to the interpreter running this script first: the docs say to
+    run the tool as ./.venv/bin/python without activating the venv, and then
+    the venv's bin directory is not on PATH. Fall back to PATH for activated
+    venvs and system-wide installs."""
+    here = os.path.dirname(os.path.abspath(sys.executable))
+    for name in ("bflb-iot-tool", "bflb-iot-tool.exe"):
+        cand = os.path.join(here, name)
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return shutil.which("bflb-iot-tool")
+
 def check_bflb_iot_tool():
-    if shutil.which("bflb-iot-tool") is None:
+    if bflb_exe() is None:
         print(red("ERROR:") + " bflb-iot-tool is not installed.")
         print()
         print("Install it with:")
         print("  pip install bflb-iot-tool")
+        print()
+        if sys.version_info >= (3, 13):
+            print(yellow("NOTE:") + f" this is Python {sys.version_info.major}."
+                  f"{sys.version_info.minor}. bflb-iot-tool needs 3.12 or older "
+                  "— build the venv with 'python3.12 -m venv .venv'.")
+            print()
+        sys.exit(1)
+
+    # bflb-iot-tool imports telnetlib, removed from the stdlib in Python 3.13.
+    # It installs cleanly and only fails at import time, so a flash would die
+    # mid-run with a confusing traceback. Probe the real executable (which may
+    # live in a different venv than this script's interpreter) and fail early.
+    try:
+        probe = subprocess.run([bflb_exe(), "--help"],
+                               capture_output=True, text=True, timeout=60)
+        broken = "telnetlib" in (probe.stderr or "") + (probe.stdout or "")
+    except (subprocess.TimeoutExpired, OSError):
+        return  # can't tell — let the real invocation surface any problem
+
+    if broken:
+        print(red("ERROR:") + " the installed bflb-iot-tool cannot run.")
+        print()
+        print("  It imports 'telnetlib', which was removed from the standard")
+        print("  library in Python 3.13. The package installs fine and then")
+        print("  fails at import time.")
+        print()
+        print("Rebuild the flashing venv with an older interpreter:")
+        print("  python3.12 -m venv .venv")
+        print("  .venv/bin/pip install bflb-iot-tool")
+        print("  .venv/bin/python3 tools/a2n20-mcu-program ...")
         print()
         sys.exit(1)
 
@@ -255,6 +348,18 @@ def read_boot_info(port_dev):
             sp.close()
         except Exception:
             pass
+
+
+def efuse_is_unfused(info):
+    """True if the board is unfused, False if fused, None if unknown.
+
+    This is THE branch point for where the firmware goes. An unfused board
+    has no Stage 1 that can chain-load 0x40000 (see install_plan), so the
+    firmware must be installed at 0x0 instead.
+    """
+    if info is None:
+        return None
+    return info["sign"] == 0 and info["encrypt"] == 0
 
 
 def describe_efuse_state(info):
@@ -400,7 +505,7 @@ def _bflb_flash_once(port, image_path, address, baudrate, verbose):
     requires BOTH a zero exit code AND no 'fail'/'error' in its output.
     """
     cmd = [
-        "bflb-iot-tool",
+        bflb_exe() or "bflb-iot-tool",
         "--chipname", "bl616",
         "--interface", "uart",
         "--port", port,
@@ -424,7 +529,7 @@ def _bflb_flash_once(port, image_path, address, baudrate, verbose):
     except subprocess.TimeoutExpired:
         return False, "flash command timed out after 120 seconds"
     except FileNotFoundError:
-        print(red("  [ERROR]") + " bflb-iot-tool not found in PATH")
+        print(red("  [ERROR]") + " bflb-iot-tool not found (next to this Python or in PATH)")
         sys.exit(1)
 
     output = (result.stdout or "") + (result.stderr or "")
@@ -493,7 +598,7 @@ def _bflb_flash_bin_candidates():
     - an interpreter probe via the CLI script's shebang
     - the interpreter running this script"""
     cands = []
-    exe = shutil.which("bflb-iot-tool")
+    exe = bflb_exe()
 
     # venv/conda layout: <prefix>/bin/bflb-iot-tool ->
     # <prefix>/{lib/pythonX.Y,Lib,lib}/site-packages/bflb_iot_tool
@@ -562,7 +667,7 @@ def verify_flash_image(port, image_path, address, baudrate, verbose=False):
 
     with tempfile.TemporaryDirectory() as tmpdir:
         cmd = [
-            "bflb-iot-tool",
+            bflb_exe() or "bflb-iot-tool",
             "--chipname", "bl616",
             "--interface", "uart",
             "--port", port,
@@ -833,10 +938,16 @@ def check_file_exists(path, label, build_hint=None, download_url=None):
         sys.exit(1)
 
 
-def verify_firmware(step_num, skip_verify=False):
+def verify_firmware(step_num, skip_verify=False, standalone=False):
     """Prompt for power cycle and verify firmware is running.
 
     Returns (state, ports) of detected board.
+
+    standalone=True means the firmware was installed at 0x0 with no Stage 1
+    (an unfused board). There, "no USB device" is the EXPECTED result for the
+    USB-host build: it drives the OTG port as a host, so it presents nothing
+    to a PC. Reporting that as a warning would send the user chasing a
+    non-problem, so the messages are interpreted differently.
     """
     if skip_verify:
         print()
@@ -865,6 +976,18 @@ def verify_firmware(step_num, skip_verify=False):
         print("  This may be normal if Stage 1 hasn't chain-loaded Stage 2 yet.")
     elif state == STATE_CDC_DEMO:
         print(yellow("[WARN]") + " Bouffalo CDC DEMO detected — firmware not running")
+        if standalone:
+            print("  The BootROM rejected the image at 0x0. Re-enter boot mode")
+            print("  and reflash; check you passed a BL616 firmware .bin.")
+    elif standalone:
+        # No USB device is the expected, correct outcome for the USB-host
+        # build installed at 0x0 — it owns the OTG port as a host.
+        print(green("[OK]") + " no USB device — expected for the USB-host build")
+        print("  The host firmware drives the OTG port as a USB host, so it")
+        print("  presents nothing to this computer. Confirm it for real on the")
+        print("  Apple II: green status LED, and SELECT opens the OSD menu.")
+        print("  (If you installed the FT2232 *device* build instead, you would")
+        print("  see a 'JTAG Debugger' port here.)")
     else:
         print(yellow("[WARN]") + " No USB device detected")
         print("  Try disconnecting and reconnecting USB.")
@@ -1064,6 +1187,84 @@ def run_verify_only(args):
     sys.exit(0 if ok else 1)
 
 
+def run_install(args):
+    """Install mode: probe the eFuse state and use the layout that board needs.
+
+    There is no single command that is correct on both board types, which is
+    exactly the trap this mode exists to close:
+
+      FUSED   -> Sipeed partner Stage 1 at 0x0 + firmware at 0x40000.
+                 Stage 1 validates against eFuse, then chain-loads 0x40000
+                 when no PC is attached. Reflashing Stage 1 is a no-op on a
+                 healthy board and repairs a stale one that predates
+                 chain-load support.
+
+      UNFUSED -> firmware at 0x0, nothing at 0x40000.
+                 The only plaintext Stage 1 available for unfused silicon is
+                 friend_20k, which is a pure FT2232D emulator with NO Stage 2
+                 chain-loader (verified on hardware 2026-07-26: both images
+                 flashed and read back byte-perfect, firmware never ran).
+                 Installing at 0x40000 on these boards produces a card that
+                 looks perfectly flashed and never starts.
+    """
+    fw = args.firmware
+    check_file_exists(fw, "Firmware")
+
+    step_num = 1
+    port = enter_boot_mode(args, step_num)
+    step_num += 1
+
+    print(bold(f"Step {step_num}: Probing eFuse state"))
+    info = read_boot_info(port)
+    print("  " + describe_efuse_state(info))
+    unfused = efuse_is_unfused(info)
+    if unfused is None:
+        print(red("ERROR:") + " could not read boot_info, so the correct "
+              "install layout is unknown.")
+        print("  The board must be in boot mode (hold UPDATE while connecting")
+        print("  USB-C to the Debug port). Re-enter boot mode and retry.")
+        print("  To override, use the explicit --stage1/--stage2 flags.")
+        sys.exit(1)
+    print()
+    step_num += 1
+
+    if unfused:
+        print(bold(f"Step {step_num}: Installing firmware at 0x0 "
+                   "(unfused board)"))
+        print("  No Stage 1 for unfused silicon can chain-load 0x40000, so the")
+        print("  firmware boots directly from 0x0.")
+        flash_image(port, fw, ADDR_STAGE1, args.baudrate,
+                    "Firmware", verbose=args.verbose)
+        print()
+        print(yellow("  NOTE:") + " this replaces the FT2232 JTAG bridge.")
+        print("  openFPGALoader will no longer see this board. Update the FPGA")
+        print("  from the OSD menu instead (FPGA UPDATE, using the .bin — not")
+        print("  the .fs). Boot mode via the UPDATE button always works, so the")
+        print("  board can be re-flashed from a PC at any time.")
+    else:
+        stage1, why = pick_stage1_image(info)
+        if not stage1:
+            print(red("ERROR:") + f" {why}")
+            sys.exit(1)
+        check_file_exists(stage1, "Stage 1 image")
+        print(bold(f"Step {step_num}: Flashing Stage 1 at 0x0 (fused board)"))
+        print(f"  {os.path.basename(stage1)} ({why})")
+        flash_image(port, stage1, ADDR_STAGE1, args.baudrate,
+                    "Stage 1", verbose=args.verbose)
+        print()
+        step_num += 1
+
+        print(bold(f"Step {step_num}: Flashing firmware at 0x40000"))
+        flash_image(port, fw, ADDR_STAGE2, args.baudrate,
+                    "Firmware (Stage 2)", verbose=args.verbose)
+
+    print()
+    step_num += 1
+    verify_firmware(step_num, args.skip_verify, standalone=bool(unfused))
+    print(green("Programming complete!"))
+    print()
+
+
 def run_manual(args):
     """Manual mode: flash user-specified images at explicit addresses."""
     stage1_path = args.stage1
@@ -1088,6 +1289,31 @@ def run_manual(args):
     # Enter boot mode
     port = enter_boot_mode(args, step_num)
     step_num += 1
+
+    # Flashing BOTH stages means "Stage 1 at 0x0 chain-loads firmware at
+    # 0x40000". That is only true on fused boards. On unfused silicon the
+    # only usable Stage 1 (friend_20k) has no chain-loader, so this layout
+    # yields a board that verifies perfectly and never runs — the exact
+    # failure this guard exists to prevent. Probe before writing anything.
+    if stage1_path and stage2_path and not args.force:
+        info = read_boot_info(port)
+        if efuse_is_unfused(info):
+            print(red("ERROR:") + " this board is UNFUSED — flashing both "
+                  "stages would leave it dead.")
+            print("  " + describe_efuse_state(info))
+            print()
+            print("  No Stage 1 available for unfused silicon can chain-load")
+            print("  0x40000, so firmware written there never runs. Both writes")
+            print("  succeed and verify; the board just shows a blue status LED")
+            print("  and then goes dark.")
+            print()
+            print("  Install the firmware at 0x0 instead:")
+            print(f"    {os.path.basename(sys.argv[0])} --install "
+                  "--firmware PATH --port PORT")
+            print()
+            print("  Or, to flash exactly what you asked for anyway: --force")
+            print()
+            sys.exit(1)
 
     # Auto-select the Stage 1 image from the board's eFuse state
     if stage1_path == "__default__":
@@ -1134,31 +1360,68 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""\
 modes:
-  (default)        Auto-detect board state and flash accordingly (recommended)
+  --install --firmware PATH    RECOMMENDED for installs and updates.
+                   Probes the board's eFuse state in boot mode and installs the
+                   firmware where THAT board can boot it. There is no single
+                   address that works on both types — see below.
   --detect         Detect board state and exit (no flashing)
   --stage1 [PATH]  Flash image at 0x0 (default: auto-select the correct
                    recovery Stage 1 for the board's eFuse state — Sipeed
                    partner image for fused boards, friend_20k for unfused)
-  --stage2 [PATH]  Flash image at 0x40000 (default: firmware binary)
+  --stage2 [PATH]  Flash image at 0x40000 (default: firmware binary — NOTE
+                   this default is the FT2232 *device* build, not the USB-host
+                   build; pass --firmware explicitly to choose)
+  (no arguments)   Auto-detect board state and pick a strategy, using the USB
+                   product string rather than the eFuse state. Convenient
+                   during development; prefer --install everywhere else.
+
+why the eFuse state decides the layout:
+  FUSED boards carry Sipeed's AES-signed Stage 1 at 0x0, which chain-loads
+  0x40000 when no PC is attached. Firmware goes at 0x40000, and reflashing
+  Stage 1 also repairs old images that predate chain-load support.
+
+  UNFUSED boards cannot run that encrypted image at all. The only plaintext
+  Stage 1 for them is friend_20k, which is a pure FT2232D emulator with NO
+  chain-loader. Firmware at 0x40000 is therefore unreachable: both writes
+  verify byte-perfect and the app never runs — the status LED flashes blue,
+  then the board goes dark. Firmware must go at 0x0 instead. (Confirmed on
+  hardware 2026-07-26 by reading both regions back over the BootROM.)
+
+  Installing at 0x0 replaces the FT2232 bridge, so openFPGALoader can no
+  longer reach an unfused board. Update its FPGA from the OSD menu instead
+  (FPGA UPDATE — it takes the .bin, not the .fs). Boot mode via the UPDATE
+  button always works, so the board is never stranded.
 
 auto-detect identifies the board by USB product string:
   "USB Debugger"   → Sipeed stock (fused) → flash at 0x40000 only
   "20K's FRIEND"   → friend_20k (unfused) → flash at 0x0
-  "JTAG Debugger"  → A2N20 firmware       → update at 0x0, fallback to 0x40000
+  "JTAG Debugger"  → A2N20 device build   → update at 0x0, fallback to 0x40000
   CDC DEMO         → bricked              → flash signed Stage 1 + firmware
 
+  Note "JTAG Debugger" is the FT2232 *device* build. The USB-host build has
+  no USB-device endpoints at all and presents nothing to a PC, so a working
+  host-firmware board looks identical to an absent one here.
+
 examples:
-  %(prog)s                              # auto-detect (recommended)
+  %(prog)s --install --firmware fw.bin  # RECOMMENDED install/update
   %(prog)s --detect                     # just show board status
-  %(prog)s --stage2                     # force firmware at 0x40000
+  %(prog)s --stage2 --firmware fw.bin   # update only, keep existing Stage 1
   %(prog)s --stage1                     # restore the right Stage 1 (auto)
   %(prog)s --stage1 recovery/friend_20k_bl616.bin  # flash a specific Stage 1
-  %(prog)s --stage1 sipeed.bin --stage2 # flash custom Stage 1 + firmware
+  %(prog)s --stage1 fw.bin              # standalone install at 0x0 (unfused)
 """,
     )
 
     parser.add_argument("--detect", action="store_true",
                         help="Detect board state and exit (no flashing)")
+    parser.add_argument("--install", action="store_true",
+                        help="RECOMMENDED. Probe the eFuse state and install "
+                             "the firmware where that board can actually boot "
+                             "it (0x40000 on fused, 0x0 on unfused). Pair with "
+                             "--firmware.")
+    parser.add_argument("--force", action="store_true",
+                        help="Skip the safety check that refuses --stage1 "
+                             "--stage2 on an unfused board.")
     parser.add_argument("--stage1", nargs="?", const="__default__", default=None,
                         metavar="PATH",
                         help="Flash image at 0x0 (default: auto-select recovery Stage 1 by eFuse state)")
@@ -1209,6 +1472,10 @@ examples:
 
     print_banner()
 
+    # Everything past this point talks to the board, which needs pyserial.
+    # --help and --version already returned, so this is the right place.
+    require_pyserial()
+
     # --detect mode: just scan and report, no flashing
     if args.detect:
         print("Scanning USB devices...")
@@ -1225,6 +1492,16 @@ examples:
 
     # Check dependencies
     check_bflb_iot_tool()
+
+    if args.install:
+        if args.stage1 is not None or args.stage2 is not None:
+            print(red("ERROR:") + " --install chooses the addresses itself; "
+                  "don't combine it with --stage1/--stage2.")
+            sys.exit(2)
+        print("Mode: Install (eFuse-directed)")
+        print()
+        run_install(args)
+        return
 
     manual_mode = args.stage1 is not None or args.stage2 is not None
 

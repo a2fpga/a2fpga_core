@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""fs2bin — convert a Gowin .fs bitstream to the raw .bin flash image.
+
+Why this exists: openFPGALoader programs the FPGA from the ASCII .fs file,
+but the on-board OSD updater (firmware_host/fpgaupdate.c) writes the GW2AR's
+config flash directly and needs the raw binary image — the same bytes the
+Gowin toolchain emits at impl/pnr/<project>.bin. Boards whose BL616 runs the
+firmware at 0x0 have no USB JTAG bridge, so the OSD path is the ONLY way to
+update their bitstream, and a release that ships only .fs is unusable there.
+
+The .fs format is a comment header (lines starting with //) followed by the
+bitstream as ASCII '0'/'1' characters, MSB first. Converting is just packing
+those bits into bytes; the file carries no framing of its own.
+
+Every output is validated against exactly the checks fpgaupdate.c applies
+before it will touch the flash, so a .bin that passes here is one the board
+will accept:
+  - not an MCU firmware image (no "BFNP" magic at offset 0)
+  - size within [256 KB, 4 MB]
+  - Gowin A5C3 sync word within the first 64 bytes
+  - embedded IDCODE 6 bytes past the sync == 0x0000081B (GW2A(R)-18)
+
+Usage:
+  tools/fs2bin <input.fs> [output.bin]     convert (default: input with .bin)
+  tools/fs2bin --check <file.bin>          validate an existing .bin
+"""
+
+import argparse
+import os
+import sys
+
+# GW2A(R)-18 — the part on the Tang Nano 20K. Mirrors fpgaupdate.c.
+EXPECTED_IDCODE = 0x0000081B
+MIN_SIZE = 256 * 1024
+MAX_SIZE = 4 * 1024 * 1024
+
+# Header keys worth echoing for provenance — a mismatch here is the fastest
+# way to spot a .fs from the wrong build or the wrong device.
+HEADER_KEYS = ("Device", "Part Number", "CheckSum", "UserCode", "Tool Version")
+
+
+def red(s):
+    return f"\033[31m{s}\033[0m" if sys.stdout.isatty() else s
+
+
+def green(s):
+    return f"\033[32m{s}\033[0m" if sys.stdout.isatty() else s
+
+
+class ConversionError(Exception):
+    pass
+
+
+def parse_fs(path):
+    """Return (header_dict, packed_bytes) for a Gowin .fs file."""
+    header = {}
+    chunks = []
+    try:
+        with open(path, "r") as fp:
+            for lineno, line in enumerate(fp, 1):
+                line = line.strip()
+                if not line:
+                    continue
+                if line.startswith("//"):
+                    if ":" in line:
+                        key, val = line[2:].split(":", 1)
+                        header[key.strip()] = val.strip()
+                    continue
+                bad = set(line) - {"0", "1"}
+                if bad:
+                    raise ConversionError(
+                        f"{path}:{lineno}: bitstream body has non-binary "
+                        f"characters {sorted(bad)!r} — is this really a .fs?")
+                chunks.append(line)
+    except UnicodeDecodeError:
+        raise ConversionError(
+            f"{path}: not text — a .fs is ASCII. If this is already a .bin, "
+            "use --check to validate it instead of converting.")
+
+    if not chunks:
+        raise ConversionError(f"{path}: no bitstream data found (header only?)")
+
+    bits = "".join(chunks)
+    if len(bits) % 8:
+        raise ConversionError(
+            f"{path}: bit count {len(bits)} is not a multiple of 8 — refusing "
+            "to guess at padding")
+
+    data = bytes(int(bits[i:i + 8], 2) for i in range(0, len(bits), 8))
+    return header, data
+
+
+def validate(data, label):
+    """Apply fpgaupdate.c's acceptance checks. Raises ConversionError."""
+    if data[:4] == b"BFNP":
+        raise ConversionError(
+            f"{label}: starts with 'BFNP' — that is BL616 MCU firmware, not an "
+            "FPGA bitstream")
+
+    if not (MIN_SIZE <= len(data) <= MAX_SIZE):
+        raise ConversionError(
+            f"{label}: size {len(data)} bytes is outside the accepted range "
+            f"[{MIN_SIZE}, {MAX_SIZE}]")
+
+    head = data[:64]
+    sync = next((i for i in range(len(head) - 9)
+                 if head[i] == 0xA5 and head[i + 1] == 0xC3), None)
+    if sync is None:
+        raise ConversionError(
+            f"{label}: no Gowin A5C3 sync word in the first 64 bytes — not a "
+            "Gowin bitstream")
+
+    idcode = int.from_bytes(data[sync + 6:sync + 10], "big")
+    if idcode != EXPECTED_IDCODE:
+        raise ConversionError(
+            f"{label}: embedded IDCODE is 0x{idcode:08X}, expected "
+            f"0x{EXPECTED_IDCODE:08X} (GW2A(R)-18) — bitstream is for a "
+            "different FPGA")
+
+    return sync, idcode
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description="Convert a Gowin .fs bitstream to the raw .bin flash image "
+                    "used by the on-board OSD updater.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""\
+examples:
+  tools/fs2bin boards/a2n20v2-Enhanced/impl/pnr/a2n20v2_enhanced_fb.fs
+  tools/fs2bin in.fs out.bin
+  tools/fs2bin --check out.bin
+
+Note: .fs is what openFPGALoader flashes over USB JTAG; .bin is what the OSD
+"FPGA UPDATE" menu reads off a USB stick. Releases must ship both.
+""")
+    ap.add_argument("input", help="input .fs (or .bin with --check)")
+    ap.add_argument("output", nargs="?",
+                    help="output .bin (default: input path with .bin suffix)")
+    ap.add_argument("--check", action="store_true",
+                    help="validate an existing .bin instead of converting")
+    ap.add_argument("-q", "--quiet", action="store_true",
+                    help="only report errors")
+    args = ap.parse_args()
+
+    try:
+        if args.check:
+            with open(args.input, "rb") as fp:
+                data = fp.read()
+            sync, idcode = validate(data, args.input)
+            if not args.quiet:
+                print(green("[OK]") + f" {args.input}: {len(data)} bytes, "
+                      f"sync @ {sync}, IDCODE 0x{idcode:08X}")
+            return 0
+
+        header, data = parse_fs(args.input)
+        sync, idcode = validate(data, args.input)
+
+        out = args.output or os.path.splitext(args.input)[0] + ".bin"
+        with open(out, "wb") as fp:
+            fp.write(data)
+
+        if not args.quiet:
+            for key in HEADER_KEYS:
+                if key in header:
+                    print(f"  {key + ':':<16} {header[key]}")
+            print(f"  {'Sync word:':<16} A5C3 @ offset {sync}")
+            print(f"  {'IDCODE:':<16} 0x{idcode:08X} (GW2A(R)-18)")
+            print(green("[OK]") + f" wrote {out} ({len(data)} bytes)")
+        return 0
+
+    except ConversionError as e:
+        print(red("ERROR:") + f" {e}", file=sys.stderr)
+        return 1
+    except OSError as e:
+        print(red("ERROR:") + f" {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
