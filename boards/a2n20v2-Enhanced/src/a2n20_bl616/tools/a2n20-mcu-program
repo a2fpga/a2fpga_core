@@ -186,8 +186,22 @@ def prompt(msg="Press Enter when ready..."):
 
 # --- Dependency checks ---
 
+def bflb_exe():
+    """Path to the bflb-iot-tool CLI, or None.
+
+    Look next to the interpreter running this script first: the docs say to
+    run the tool as ./.venv/bin/python without activating the venv, and then
+    the venv's bin directory is not on PATH. Fall back to PATH for activated
+    venvs and system-wide installs."""
+    here = os.path.dirname(os.path.abspath(sys.executable))
+    for name in ("bflb-iot-tool", "bflb-iot-tool.exe"):
+        cand = os.path.join(here, name)
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return shutil.which("bflb-iot-tool")
+
 def check_bflb_iot_tool():
-    if shutil.which("bflb-iot-tool") is None:
+    if bflb_exe() is None:
         print(red("ERROR:") + " bflb-iot-tool is not installed.")
         print()
         print("Install it with:")
@@ -205,7 +219,7 @@ def check_bflb_iot_tool():
     # mid-run with a confusing traceback. Probe the real executable (which may
     # live in a different venv than this script's interpreter) and fail early.
     try:
-        probe = subprocess.run(["bflb-iot-tool", "--help"],
+        probe = subprocess.run([bflb_exe(), "--help"],
                                capture_output=True, text=True, timeout=60)
         broken = "telnetlib" in (probe.stderr or "") + (probe.stdout or "")
     except (subprocess.TimeoutExpired, OSError):
@@ -491,7 +505,7 @@ def _bflb_flash_once(port, image_path, address, baudrate, verbose):
     requires BOTH a zero exit code AND no 'fail'/'error' in its output.
     """
     cmd = [
-        "bflb-iot-tool",
+        bflb_exe() or "bflb-iot-tool",
         "--chipname", "bl616",
         "--interface", "uart",
         "--port", port,
@@ -515,7 +529,7 @@ def _bflb_flash_once(port, image_path, address, baudrate, verbose):
     except subprocess.TimeoutExpired:
         return False, "flash command timed out after 120 seconds"
     except FileNotFoundError:
-        print(red("  [ERROR]") + " bflb-iot-tool not found in PATH")
+        print(red("  [ERROR]") + " bflb-iot-tool not found (next to this Python or in PATH)")
         sys.exit(1)
 
     output = (result.stdout or "") + (result.stderr or "")
@@ -584,7 +598,7 @@ def _bflb_flash_bin_candidates():
     - an interpreter probe via the CLI script's shebang
     - the interpreter running this script"""
     cands = []
-    exe = shutil.which("bflb-iot-tool")
+    exe = bflb_exe()
 
     # venv/conda layout: <prefix>/bin/bflb-iot-tool ->
     # <prefix>/{lib/pythonX.Y,Lib,lib}/site-packages/bflb_iot_tool
@@ -653,7 +667,7 @@ def verify_flash_image(port, image_path, address, baudrate, verbose=False):
 
     with tempfile.TemporaryDirectory() as tmpdir:
         cmd = [
-            "bflb-iot-tool",
+            bflb_exe() or "bflb-iot-tool",
             "--chipname", "bl616",
             "--interface", "uart",
             "--port", port,
