@@ -445,7 +445,8 @@ board you have.
 
 **Non-interactive / scripted / agent use.** Put the board in boot mode first
 (hold UPDATE while connecting USB-C to the Debug port — it appears as
-`/dev/cu.usbmodemXXXX`), then drive the flash without prompts:
+`/dev/cu.usbmodemXXXX` on macOS, `/dev/ttyACM0` on Linux), then drive the
+flash without prompts (substitute your port in the examples below):
 
 ```bash
 ./tools/a2n20-mcu-program --stage2 \

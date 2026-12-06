@@ -128,8 +128,11 @@ cannot reflash itself):
 4. **Release** UPDATE
 
 The board enumerates as a Bouffalo serial device — on a Mac it appears as
-`/dev/cu.usbmodemXXXX` (if you instead see two `usbserial-…` ports, the
-board booted normally; redo the button sequence).
+`/dev/cu.usbmodemXXXX`, on Linux as `/dev/ttyACM0` (if you instead see two
+`usbserial-…` / `ttyUSB` ports, the board booted normally; redo the button
+sequence). Use that port for `--port` below. On Linux, if system `python3`
+lacks pyserial/bflb-iot-tool, run the tool as `.venv/bin/python
+./tools/a2n20-mcu-program …`.
 
 **Step 2 — flash** (from `boards/a2n20v2-Enhanced/src/a2n20_bl616/`):
 
