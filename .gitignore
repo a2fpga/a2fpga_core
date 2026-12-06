@@ -63,3 +63,16 @@ src/cardrom/cardrom
 
 # Verilator build output of the simulation benches
 sim/**/obj_dir/
+
+# Python virtualenvs and caches (e.g. the bflb-iot-tool venv used for BL616
+# flashing). Local tooling only — never part of a release.
+venv/
+__pycache__/
+*.pyc
+
+# Release staging. Built release bundles are uploaded as GitHub release
+# assets, not tracked in the repo. Covers both the .zip and any unpacked
+# copy left behind from testing it.
+/releases/*.zip
+/releases/staging/
+/releases/*-EXPERIMENTAL-*/
