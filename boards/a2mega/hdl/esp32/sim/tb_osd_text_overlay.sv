@@ -44,6 +44,51 @@ module tb_osd_text_overlay;
             sx <= sx + 12'd1;
     end
 
+    // VRAM_PIPE equivalence at the Apple-scale cell width (H_REP = 6): a
+    // piped and an unpiped overlay on their own wide raster, same page, must
+    // drive the same pixel on every cycle.
+    localparam W2 = 2000, H2 = 450;
+    logic [11:0] sx2 = 12'd0;
+    logic [10:0] sy2 = 11'd0;
+    always @(posedge clk) begin
+        if (sx2 == W2 - 1) begin
+            sx2 <= 12'd0;
+            sy2 <= (sy2 == H2 - 1) ? 11'd0 : sy2 + 11'd1;
+        end else
+            sx2 <= sx2 + 12'd1;
+    end
+    wire [10:0] ra_d, ra_p;
+    reg  [7:0]  rq_d, rq_p;
+    wire [7:0]  r_d, g_d, b_d, r_p, g_p, b_p;
+    // the piped instance reads through the connector's OSD_RD_PIPE = 1 port:
+    // address register, RAM read, output register
+    reg  [10:0] ra_p_q;
+    reg  [7:0]  rq_p_raw;
+    always @(posedge clk) begin
+        rq_d <= vram[ra_d];
+        ra_p_q <= ra_p; rq_p_raw <= vram[ra_p_q]; rq_p <= rq_p_raw;
+    end
+    osd_text_overlay #(.X_OFFSET(120), .Y_OFFSET(YO), .H_REP(6), .V_REP(2), .VRAM_PIPE(0)) dut_direct (
+        .clk_i (clk), .reset_n (rst_n), .enable_i (1'b1),
+        .screen_x_i (sx2), .screen_y_i (sy2),
+        .vram_addr_o (ra_d), .vram_data_i (rq_d),
+        .r_i (8'h12), .g_i (8'h34), .b_i (8'h56),
+        .r_o (r_d), .g_o (g_d), .b_o (b_d)
+    );
+    osd_text_overlay #(.X_OFFSET(120), .Y_OFFSET(YO), .H_REP(6), .V_REP(2), .VRAM_PIPE(1), .VRAM_LATENCY(3)) dut_piped (
+        .clk_i (clk), .reset_n (rst_n), .enable_i (1'b1),
+        .screen_x_i (sx2), .screen_y_i (sy2),
+        .vram_addr_o (ra_p), .vram_data_i (rq_p),
+        .r_i (8'h12), .g_i (8'h34), .b_i (8'h56),
+        .r_o (r_p), .g_o (g_p), .b_o (b_p)
+    );
+    integer pipe_cycles = 0, pipe_white = 0, pipe_diff = 0;
+    always @(posedge clk) if (rst_n) begin
+        pipe_cycles <= pipe_cycles + 1;
+        if (r_d == 8'hFF) pipe_white <= pipe_white + 1;
+        if ({r_d, g_d, b_d} !== {r_p, g_p, b_p}) pipe_diff <= pipe_diff + 1;
+    end
+
     bit [7:0] page [0:959];
     bit [7:0] rom  [0:4095];
     initial $readmemh("video.hex", rom);
@@ -110,6 +155,8 @@ module tb_osd_text_overlay;
             if (best_bad != 0) errors++;
         end
         if (other != 0) begin $display("%0d pixels inside the window neither white nor black", other); errors++; end
+        $display("VRAM_PIPE equivalence: %0d differing cycles of %0d (%0d white)", pipe_diff, pipe_cycles, pipe_white);
+        if (pipe_diff != 0 || pipe_cycles < W2 * H2 || pipe_white < 100000) errors++;
         if (errors == 0) $display("OSD_TEXT_OVERLAY PASS");
         else             $display("OSD_TEXT_OVERLAY FAIL");
         $finish;

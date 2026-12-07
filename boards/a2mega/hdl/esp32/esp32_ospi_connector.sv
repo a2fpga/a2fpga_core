@@ -42,7 +42,14 @@ module esp32_ospi_connector #(
     // that only a link bring-up loop ever touched; the ESP32 firmware does
     // not use it (RESOURCE_AUDIT 7.3). 0 = not built; reads return 0xFF
     // like the other unimplemented space.
-    parameter TEST_MEM = 1
+    parameter TEST_MEM = 1,
+    // OSD text page read port: 0 = plain registered read (data one cycle
+    // after the address); 1 = the address is registered here first and the
+    // read data once more (the BSRAM's own output register), data three
+    // cycles after the address. For a consumer that sits far from this RAM
+    // at a fast clock and has the cycles to spare (osd_text_overlay at
+    // 148.5 MHz).
+    parameter OSD_RD_PIPE = 0
 )(
     input  wire        clk,
     input  wire        rst_n,
@@ -190,7 +197,7 @@ module esp32_ospi_connector #(
     // OSD text page read port (osd_clk domain, quasi-static content)
     input  wire        osd_clk_i,
     input  wire [10:0] osd_addr_i,
-    output reg  [7:0]  osd_data_o
+    output wire [7:0]  osd_data_o
 );
 
     // =========================================================================
@@ -1407,9 +1414,22 @@ module esp32_ospi_connector #(
     end
 
     // OSD text page port B: registered read for its consumer
-    always @(posedge osd_clk_i) begin
-        osd_data_o <= osd_vram[osd_addr_i];
-    end
+    reg [7:0] osd_rd_r;
+    generate if (OSD_RD_PIPE != 0) begin : g_osd_rd_pipe
+        (* syn_preserve = 1 *) reg [10:0] osd_addr_q = 11'd0;
+        reg [7:0] osd_rd_q = 8'd0;      // maps to the BSRAM output register
+        always @(posedge osd_clk_i) begin
+            osd_addr_q <= osd_addr_i;
+            osd_rd_r   <= osd_vram[osd_addr_q];
+            osd_rd_q   <= osd_rd_r;
+        end
+        assign osd_data_o = osd_rd_q;
+    end else begin : g_osd_rd_direct
+        always @(posedge osd_clk_i) begin
+            osd_rd_r <= osd_vram[osd_addr_i];
+        end
+        assign osd_data_o = osd_rd_r;
+    end endgenerate
 
     // =========================================================================
     // Memory Read Logic — separate registered reads for BRAM inference

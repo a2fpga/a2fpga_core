@@ -2176,7 +2176,9 @@ module top #(
         .X_OFFSET(120),   // Apple-display-matched: 1680x960, the same rectangle
         .Y_OFFSET(60),    // as the framebuffer's x3/x5 scan-out window
         .H_REP(6),        // 3x of the 2x-doubled source, like the Apple fb
-        .V_REP(5)
+        .V_REP(5),
+        .VRAM_PIPE(1),    // text RAM is far away: registers at both ends
+        .VRAM_LATENCY(3)  // (the connector's OSD_RD_PIPE)
     ) osd_overlay (
         .clk_i      (clk_pixel_w),
         .reset_n    (device_reset_n_w),
@@ -2527,7 +2529,12 @@ module top #(
         .USE_CRC(0),
         .IDLE_TO_CYC(5_400_000),  // ~100ms at 54MHz
         .CLOCK_SPEED_HZ(CLOCK_SPEED_HZ),
-        .EVT_LOG(`A2_INSTR_EVENT_LOG)   // a2mega_profile.vh (1 under GS_SOCKET)
+        .EVT_LOG(`A2_INSTR_EVENT_LOG),  // a2mega_profile.vh (1 under GS_SOCKET)
+`ifdef A2MEGA_OSD_VIDEO_BANK
+        .OSD_RD_PIPE(0)
+`else
+        .OSD_RD_PIPE(1)   // the overlay reads at clk_pixel from far away
+`endif
     ) esp32_ospi (
         .clk(clk_logic_w),
         .rst_n(device_reset_n_w),

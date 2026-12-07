@@ -54,12 +54,7 @@
 #define A2MEGA_HAS_USBC_PD  1
 
 #define PIN_TDO        39   // moved off IO45 (VDD_SPI strap) on 1.0a3
-// The USB JTAG bridge needs a TRST GPIO but the FPGA has none; park it on
-// a spare software-assigned line the gateware ignores. Do NOT use IO45
-// (VDD_SPI strap: driven high across an ESP32 reset it would re-strap the
-// flash rail) or IO3 (FUSB302B INT_N on this rev).
 #if A2MEGA_BOARD_REV == 105
-#define PIN_SRST       37   // ESP32_GPIO4 (J2.5 = FPGA ball A21, unused in every .cst)
 // FPGA_~RECONFIG (J1.61 = ball N12, R 10 k to +3V3). Input at rest; the
 // `reconfig` CLI command pulses it low open-drain style to reload the
 // bitstream from flash (e.g. after an FPGA self-update). Never drive high.
@@ -67,8 +62,6 @@
 // S2 = BOOT button (IO0 to GND, strapping pin — read only, never drive);
 // S1 = EN. Same role as on the a2p25: held after boot = USB device mode.
 #define PIN_BOOT_BTN    0
-#else
-#define PIN_SRST       38   // ESP32_GPIO5 (J2.4)
 #endif
 
 // Shared I2C bus: FUSB302B PD PHY (0x22) + TUSB1046A DP mux (0x12)
@@ -105,9 +98,9 @@
 #define PIN_ESP_GPIO1  34
 #define PIN_ESP_GPIO2  35
 #define PIN_ESP_GPIO3  36
-#define PIN_ESP_GPIO4  37   // 1.0a5: consumed as the PIN_SRST dummy (see above)
+#define PIN_ESP_GPIO4  37   // spare (was the JTAG bridge's TRST dummy on 1.0a5)
 #if A2MEGA_BOARD_REV == 103
-#define PIN_ESP_GPIO5  38   // consumed as PIN_SRST dummy (see above)
+#define PIN_ESP_GPIO5  38   // spare (was the JTAG bridge's TRST dummy on 1.0a3)
 #endif                      // 1.0a5: IO38 is PIN_FPGA_RECONFIG_N, not a GPIO
 
 // DP hot-plug to the FPGA: HPD is not a wire on 1.0a3 (TUSB1046A HPD pins
@@ -127,7 +120,6 @@
 #define A2MEGA_HAS_USBC_PD  0
 
 #define PIN_TDO        45
-#define PIN_SRST        3   // unused and unconnected; the JTAG bridge needs a pin
 
 #define PIN_SD_CLK     37
 #define PIN_SD_CMD     36
@@ -191,13 +183,6 @@
 #define PIN_TMS        40   // ESP32_JTAG_TMS
 #define PIN_TDI        41   // ESP32_JTAG_TDI
 #define PIN_TDO        42   // ESP32_JTAG_TDO
-// USB JTAG bridge TRST dummy: IO7 is an unconnected module pad. Do NOT use
-// IO38 here — on this board it is the FPGA's RECONFIG_N.
-#if A2MEGA_BOARD_REV == 226
-#define PIN_SRST       36   // IO7 is DP_I2C_SCL on displayport2; IO36 is unconnected
-#else
-#define PIN_SRST        7
-#endif
 
 #define PIN_FPGA_RECONFIG_N 38   // ESP32_RECONFIG_N (R32 1k pull-up); leave
                                  // as input, pulse low only to reconfigure
@@ -263,7 +248,7 @@
 #endif
 #define PIN_BOOT_BTN    0
 
-// Not connected on this board: IO7 (TRST dummy above), IO8, IO9, IO26,
+// Not connected on this board: IO7, IO8, IO9, IO26,
 // IO34-IO37, IO45, IO46, TXD0 (IO43), RXD0 (IO44). No SD, no PPO bus.
 
 #if A2MEGA_BOARD_REV == 226

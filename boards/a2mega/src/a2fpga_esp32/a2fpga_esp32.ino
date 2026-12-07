@@ -736,8 +736,8 @@ static void cmd_process(String cmd) {
         Serial.printf("  FPGA_DONE: %d\n", PIN_FPGA_DONE);
         Serial.printf("  Board: %s rev %d\n", A2_BOARD_NAME, A2MEGA_BOARD_REV);
 #if A2MEGA_BOARD_REV == 105
-        Serial.printf("  RECONFIG_N=%d (input; `reconfig` pulses it) SRST dummy=%d BOOT=%d\n",
-                      PIN_FPGA_RECONFIG_N, PIN_SRST, PIN_BOOT_BTN);
+        Serial.printf("  RECONFIG_N=%d (input; `reconfig` pulses it) BOOT=%d\n",
+                      PIN_FPGA_RECONFIG_N, PIN_BOOT_BTN);
 #endif
 #if A2_IS_A2P25
         Serial.printf("  dp_test mode: %s\n", A2P25_DP_TEST ? "ON (IO10=HPD out, FPGA telemetry UART, no OSPI)" : "off");
