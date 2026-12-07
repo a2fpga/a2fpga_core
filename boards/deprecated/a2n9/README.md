@@ -33,6 +33,6 @@ turn the relative file paths into absolute file paths.
 
 ## Documentation
 
-- [Project documentation wiki](../../docs/README.md) — Gowin CLI setup, architecture, conventions, gotchas
-- [Agent & contributor guide](../../AGENTS.md)
+- [Project documentation wiki](../../../docs/README.md) — Gowin CLI setup, architecture, conventions, gotchas
+- [Agent & contributor guide](../../../AGENTS.md)
 - [This board's tasks & status (TODO.md)](TODO.md)

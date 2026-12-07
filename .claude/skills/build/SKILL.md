@@ -12,8 +12,8 @@ same script directly).
 ## Steps
 
 1. **Determine the board.** If the user named one, use it. If not, ask which board
-   (list: `a2mega`, `a2n20v2`, `a2n20v2-GS`, `a2n20v2-Enhanced`, `a2p25`, `a2n9`,
-   `a2n20v1`). See [docs/boards.md](../../../docs/boards.md). Do not guess.
+   (list: `a2mega`, `a2n20v2`, `a2n20v2-Enhanced`, `a2p25`; deprecated, under
+   `boards/deprecated/` and found by name: `a2n20v2-GS`, `a2n9`, `a2n20v1`). See [docs/boards.md](../../../docs/boards.md). Do not guess.
 
 2. **Run the build** from the repo root:
    ```bash
