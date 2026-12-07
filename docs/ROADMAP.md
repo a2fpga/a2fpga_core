@@ -46,7 +46,7 @@ The largest cluster of reported bugs is Apple II / IIgs display accuracy in the 
 Sporadic garbage data on some IIgs systems from the data-byte sampling window in
 `apple_bus.sv` — a regression introduced when denoising the ph1 clock to pass mbaudit.
 Top-priority item in [a2n20v2/TODO.md](../boards/a2n20v2/TODO.md) and
-[a2n20v2-GS/TODO.md](../boards/a2n20v2-GS/TODO.md). Affects the stable board.
+[a2n20v2-GS/TODO.md](../boards/deprecated/a2n20v2-GS/TODO.md). Affects the stable board.
 
 ### 3. IIgs audio — Ensoniq DOC 5503
 

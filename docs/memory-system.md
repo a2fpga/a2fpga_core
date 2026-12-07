@@ -53,7 +53,7 @@ controller:
 
 The index assignment encodes the priority decision for that board.
 
-**`a2n20v2-GS` (SDRAM)** — [top.sv:162](../boards/a2n20v2-GS/hdl/top.sv)
+**`a2n20v2-GS` (SDRAM)** — [top.sv:162](../boards/deprecated/a2n20v2-GS/hdl/top.sv)
 | Port | Use |
 |---|---|
 | 0 | Framebuffer line **reads** (highest — must not starve, or the scanout stalls) |
@@ -100,7 +100,7 @@ Memory runs faster than the 54 MHz logic clock, so every port crosses a clock do
 The board framebuffer is a memory client that owns the FB read+write ports and turns them into an
 HDMI scanout:
 
-- [`sdram_framebuffer`](../boards/a2n20v2-GS/hdl/video/sdram_framebuffer.sv) (GS) and
+- [`sdram_framebuffer`](../boards/deprecated/a2n20v2-GS/hdl/video/sdram_framebuffer.sv) (GS) and
   [`framebuffer_480p`](../hdl/video/framebuffer_480p.sv) (a2mega).
 - **Write side:** packs incoming pixels (2× RGB565 per 32-bit word) and writes them via the FB
   write port.
@@ -110,7 +110,7 @@ HDMI scanout:
 - This is the *consumer* end of the [video pipeline](video-pipeline.md)'s Apple-timed framebuffer
   path. Tuned parameters (burst length, buffer offsets, fetch timing) live in the code and in
   [a2mega/docs/ddr3_framebuffer_480p_design.md](../boards/a2mega/docs/ddr3_framebuffer_480p_design.md)
-  / [a2n20v2-GS/docs/WORKPLAN.md](../boards/a2n20v2-GS/docs/WORKPLAN.md).
+  / [a2n20v2-GS/docs/WORKPLAN.md](../boards/deprecated/a2n20v2-GS/docs/WORKPLAN.md).
 
 ## Critical constraints (don't get bitten)
 

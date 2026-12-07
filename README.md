@@ -112,7 +112,7 @@ For ROM 00/01 IIgs models (such as the Woz edition), the A2N20v2 must be placed 
 Two experimental variants of the A2N20v2 are under active development — these may be what you're
 looking for if you want the newer features, with the usual work-in-progress caveats:
 
-- **[A2N20v2-GS](boards/a2n20v2-GS/)** — GS-optimized: Ensoniq DOC audio plus a framebuffer so
+- **[A2N20v2-GS](boards/deprecated/a2n20v2-GS/)** — GS-optimized: Ensoniq DOC audio plus a framebuffer so
   games that use beam-racing techniques display correctly. Intended to become the main A2N20v2
   release.
 - **[A2N20v2-Enhanced](boards/a2n20v2-Enhanced/)** — adds an external BL616 MCU coprocessor for

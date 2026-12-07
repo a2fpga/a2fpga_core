@@ -4,7 +4,8 @@
 #
 # Usage:
 #   tools/flash.sh <board> [--sram]
-#     <board>  board directory under boards/ (e.g. a2mega, a2n20v2)
+#     <board>  board directory under boards/ (e.g. a2mega, a2n20v2); the deprecated
+#              boards under boards/deprecated/ are found by name too
 #     --sram   load to volatile SRAM (lost on power-down) instead of SPI flash
 #
 # Environment:
@@ -26,12 +27,14 @@ mode="flash"
 
 if [[ -z "$board" ]]; then
     echo "Usage: tools/flash.sh <board> [--sram]"
-    echo "Boards:"; (cd "$REPO/boards" && ls -d */ 2>/dev/null | tr -d '/')
+    echo "Boards:"; (cd "$REPO/boards" && ls -d */ 2>/dev/null | tr -d '/' | grep -v '^deprecated$')
+    echo "Deprecated:"; (cd "$REPO/boards/deprecated" 2>/dev/null && ls -d */ 2>/dev/null | tr -d '/')
     exit 2
 fi
 
 bdir="$REPO/boards/$board"
-[[ -d "$bdir" ]] || { echo "No such board: '$board' (see boards/)"; exit 2; }
+[[ -d "$bdir" ]] || bdir="$REPO/boards/deprecated/$board"
+[[ -d "$bdir" ]] || { echo "No such board: '$board' (see boards/ and boards/deprecated/)"; exit 2; }
 
 gprj="$(cd "$bdir" && ls *.gprj 2>/dev/null | head -1)"
 [[ -n "$gprj" ]] || { echo "No .gprj found in $bdir"; exit 2; }
