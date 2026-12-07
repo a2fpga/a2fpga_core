@@ -1,6 +1,6 @@
 # A2FPGA Multicard Core
 
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/a2fpga/a2fpga_core)
+[![Ask DeepWiki](https://devin.ai/assets/askdeepwiki.png)](https://deepwiki.com/a2fpga/a2fpga_core)
 
 Multicard core for A2FPGA Apple II FPGA co-processor cards.
 
