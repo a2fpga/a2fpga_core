@@ -44,7 +44,13 @@ module osd_text_overlay #(
     parameter X_OFFSET = 80,   // left edge of the 40-column window
     parameter Y_OFFSET = 48,   // top edge of the 24-row window
     parameter H_REP    = 2,    // screen pixels per glyph pixel (cell = 7*H_REP)
-    parameter V_REP    = 2     // screen lines per glyph line (cell = 8*V_REP)
+    parameter V_REP    = 2,    // screen lines per glyph line (cell = 8*V_REP)
+    // Text RAM read timing (see "Text RAM pipeline" below).
+    // VRAM_PIPE = 1 adds a register here on the address and one on the read
+    // data; VRAM_LATENCY is the external read latency in cycles (1 = a plain
+    // registered read). Required: 1 + 2*VRAM_PIPE + VRAM_LATENCY <= H_REP.
+    parameter VRAM_PIPE    = 0,
+    parameter VRAM_LATENCY = 1
 )(
     input  wire        clk_i,
     input  wire        reset_n,
@@ -55,7 +61,7 @@ module osd_text_overlay #(
     input  wire [10:0] screen_y_i,
 
     // OSD text page read port (registered read in this clock domain)
-    output reg  [10:0] vram_addr_o,
+    output wire [10:0] vram_addr_o,
     input  wire [7:0]  vram_data_i,
 
     // RGB input and output
@@ -130,6 +136,37 @@ module osd_text_overlay #(
 
     reg [7:0] row_byte_r;  // glyph row currently being displayed
 
+    // ------------------------------------------------------------------------
+    // Text RAM pipeline
+    // ------------------------------------------------------------------------
+    // The text page BSRAM sits in the ESP32 connector, whose write port is in
+    // the logic clock domain, so the placer parks it away from this module:
+    // at 148.5 MHz the address and read-data hops were ~5.5 ns of pure
+    // routing each and missed setup on two rolls of three in the 60K. The
+    // address is issued at gpx 0 and the character is consumed H_REP cycles
+    // later at gpx 1, while the plain read needs only 2 of them. At the
+    // Apple scale (H_REP = 6) that leaves room for a register at each end of
+    // each hop (here, and the connector's OSD_RD_PIPE) and nothing else
+    // moves: the same character reaches the font ROM on the same cycle.
+    reg  [10:0] vram_addr_r;
+    wire [7:0]  vram_data_w;
+    generate if (1 + 2 * (VRAM_PIPE != 0) + VRAM_LATENCY > H_REP) begin : g_bad_latency
+        initial $fatal(1, "osd_text_overlay: text RAM read does not fit in H_REP cycles");
+    end endgenerate
+    generate if (VRAM_PIPE != 0) begin : g_vram_pipe
+        (* syn_preserve = 1 *) reg [10:0] vram_addr_q = 11'd0;
+        (* syn_preserve = 1 *) reg [7:0]  vram_data_q = 8'd0;
+        always @(posedge clk_i) begin
+            vram_addr_q <= vram_addr_r;
+            vram_data_q <= vram_data_i;
+        end
+        assign vram_addr_o = vram_addr_q;
+        assign vram_data_w = vram_data_q;
+    end else begin : g_vram_direct
+        assign vram_addr_o = vram_addr_r;
+        assign vram_data_w = vram_data_i;
+    end endgenerate
+
     // TIMING ROUND 2 CONE (e): the two equality compares that gate every
     // tracker register's CE/reset (screen_x == X_START, screen_y == Y_OFFSET)
     // were the clk_pix paths "ovl_cx_q -> glyph_line_r/CE" and "ovl_cy_q ->
@@ -154,7 +191,7 @@ module osd_text_overlay #(
             glyph_line_r <= 3'd0;
             char_row_r <= 5'd0;
             vactive_r <= 1'b0;
-            vram_addr_o <= 11'd0;
+            vram_addr_r <= 11'd0;
             viderom_a_r <= 12'd0;
             row_byte_r <= 8'd0;
         end else begin
@@ -215,9 +252,9 @@ module osd_text_overlay #(
             //   cell end: latch the glyph row for display in the next cell
             if (running_r && cell_r < 6'd40) begin
                 if (gpx_r == 3'd0 && hrep_r == 3'd0)
-                    vram_addr_o <= {row_base + {4'b0, cell_r}, 1'b0};   // main byte
+                    vram_addr_r <= {row_base + {4'b0, cell_r}, 1'b0};   // main byte
                 if (gpx_r == 3'd1 && hrep_r == 3'd0)
-                    viderom_a_r <= charRomAddr(vram_data_i, glyph_line_r);
+                    viderom_a_r <= charRomAddr(vram_data_w, glyph_line_r);
             end
             if (running_r && gpx_r == 3'd6 && hrep_r == 3'(H_REP - 1))
                 row_byte_r <= (cell_r < 6'd40) ? ~viderom_d_r : 8'd0;
