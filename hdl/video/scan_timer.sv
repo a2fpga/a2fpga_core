@@ -48,6 +48,10 @@ module scan_timer #(
     parameter RESYNC_THRESHOLD = 2    // min scanline delta to trigger correction
 ) (
     a2bus_if.slave a2bus_if,
+    // Reset for the timer's state. Every board passes a2bus_if.system_reset_n
+    // except a2mega, which keeps its video running while the card itself
+    // holds the Apple II in reset (top.sv, video_reset_n_w).
+    input reset_n_i,
     output [8:0] scanline_o,
     output hsync_o,
     output vsync_o,
@@ -109,8 +113,8 @@ module scan_timer #(
     reg [7:0] dbg_c02e_count_r;
     reg [7:0] dbg_c019_count_r;
 
-    always @(posedge a2bus_if.clk_logic or negedge a2bus_if.system_reset_n) begin
-        if (!a2bus_if.system_reset_n) begin
+    always @(posedge a2bus_if.clk_logic or negedge reset_n_i) begin
+        if (!reset_n_i) begin
             dbg_c02e_count_r <= 8'd0;
             dbg_c019_count_r <= 8'd0;
         end else begin
@@ -156,8 +160,8 @@ module scan_timer #(
         reg vertcnt_resync_r;
         reg [8:0] vertcnt_expected_r;
 
-        always @(posedge a2bus_if.clk_logic or negedge a2bus_if.system_reset_n) begin
-            if (!a2bus_if.system_reset_n) begin
+        always @(posedge a2bus_if.clk_logic or negedge reset_n_i) begin
+            if (!reset_n_i) begin
                 vertcnt_read_r <= 1'b0;
                 vertcnt_data_r <= 8'd0;
                 vertcnt_resync_r <= 1'b0;
@@ -251,8 +255,8 @@ module scan_timer #(
         reg [9:0] gap_timer_r;
         wire tight_poll_w = (gap_timer_r <= TIGHT_POLL_MAX);
 
-        always @(posedge a2bus_if.clk_logic or negedge a2bus_if.system_reset_n) begin
-            if (!a2bus_if.system_reset_n) begin
+        always @(posedge a2bus_if.clk_logic or negedge reset_n_i) begin
+            if (!reset_n_i) begin
                 vbl_prev_r <= 1'b0;
                 vbl_valid_r <= 1'b0;
                 vbl_resync_r <= 1'b0;
@@ -325,8 +329,8 @@ module scan_timer #(
     // Main counter logic
     // =========================================================================
 
-    always @(posedge a2bus_if.clk_logic or negedge a2bus_if.system_reset_n) begin
-        if (!a2bus_if.system_reset_n) begin
+    always @(posedge a2bus_if.clk_logic or negedge reset_n_i) begin
+        if (!reset_n_i) begin
             scanline_counter_r <= RESET_LINE;
             hsync_r <= 1'b0;
             vsync_r <= 1'b0;

@@ -8,6 +8,7 @@
         <File path="../../../hdl/bus/a2bus_if.sv" type="file.verilog" enable="1"/>
         <File path="../../../hdl/bus/a2bus_control_if.sv" type="file.verilog" enable="1"/>
         <File path="../../../hdl/bus/a2bus_timing.sv" type="file.verilog" enable="1"/>
+        <File path="../../../hdl/bus/gs_detector.sv" type="file.verilog" enable="1"/>
         <File path="../../../hdl/debug/debugoverlay.sv" type="file.verilog" enable="1"/>
         <File path="../../../hdl/f18a/f18a_color.vhd" type="file.vhdl" enable="1"/>
         <File path="../../../hdl/f18a/f18a_core.vhd" type="file.vhdl" enable="1"/>
@@ -45,6 +46,7 @@
         <File path="../../../hdl/sound/audio_timing.sv" type="file.verilog" enable="1"/>
         <File path="../../../hdl/sound/doc5503.sv" type="file.verilog" enable="1"/>
         <File path="../../../hdl/sound/sound_glu.sv" type="file.verilog" enable="1"/>
+        <File path="../../../hdl/sound/doc_fetch_cache.sv" type="file.verilog" enable="1"/>
         <File path="../../../hdl/ssc/ssc_rom.vhd" type="file.vhdl" enable="1"/>
         <File path="../../../hdl/ssc/super_serial_card.sv" type="file.verilog" enable="1"/>
         <File path="../../../hdl/supersprite/supersprite.sv" type="file.verilog" enable="1"/>

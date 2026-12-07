@@ -5,28 +5,66 @@
     <Version>5</Version>
     <Device name="GW5AT-60B" pn="GW5AT-LV60PG484AC1/I0">gw5at60b-002</Device>
     <FileList>
+        <File path="hdl/dp_test/dp_test_die_pkg_60b.sv" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/gowin/csr_replay_rom_lut_60b.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/gowin/csr_replay_rom_60b.hex" type="file.other" enable="1"/>
+        <File path="hdl/dp_aux_pad.sv" type="file.verilog" enable="1"/>
+        <File path="hdl/dp_gowin_defines.v" type="file.verilog" enable="1"/>
+        <File path="hdl/gowin/60B/dp_serdes/dp_phy/dp_phy.v" type="file.verilog" enable="1"/>
+        <File path="hdl/gowin/60B/dp_serdes/dp_serdes.v" type="file.verilog" enable="1"/>
+        <File path="hdl/gowin/60B/dp_serdes/upar_arbiter/upar_arbiter.v" type="file.verilog" enable="1"/>
         <File path="hdl/bus/apple_bus.sv" type="file.verilog" enable="1"/>
+        <File path="hdl/bus/slot_capture_check.sv" type="file.verilog" enable="1"/>
+        <File path="../../hdl/support/cdc_2ff.sv" type="file.verilog" enable="1"/>
         <File path="hdl/esp32/ddr3_debug_reader.sv" type="file.verilog" enable="1"/>
+        <File path="hdl/esp32/a2_event_log.sv" type="file.verilog" enable="1"/>
         <File path="hdl/esp32/esp32_ospi_connector.sv" type="file.verilog" enable="1"/>
         <File path="hdl/esp32/esp32_ospi_proto_proc.sv" type="file.verilog" enable="1"/>
         <File path="hdl/esp32/osd_text_overlay.sv" type="file.verilog" enable="1"/>
-        <File path="hdl/gowin/ddr3_memory_interface/ddr3_memory_interface.v" type="file.verilog" enable="1"/>
-        <File path="hdl/gowin/gowin_pll/clk_pll.v" type="file.verilog" enable="1"/>
-        <File path="hdl/gowin/gowin_pll/pll_ddr3.v" type="file.verilog" enable="1"/>
-        <File path="hdl/gowin/gowin_pll/pll_ddr3_mod.v" type="file.verilog" enable="1"/>
-        <File path="hdl/gowin/gowin_pll/pll_hdmi.v" type="file.verilog" enable="1"/>
-        <File path="hdl/gowin/gowin_pll/pll_mDRP_intf.v" type="file.verilog" enable="1"/>
-        <File path="hdl/gowin/gowin_pll/pll_usb.v" type="file.verilog" enable="1"/>
-        <File path="hdl/hdmi/serializer.sv" type="file.verilog" enable="1"/>
+        <File path="hdl/gowin/60B/ddr3_memory_interface/ddr3_memory_interface.v" type="file.verilog" enable="1"/>
+        <File path="hdl/clocks_60b.sv" type="file.verilog" enable="1"/>
+        <File path="hdl/gowin/60B/gowin_pll/clk_pll.v" type="file.verilog" enable="1"/>
+        <File path="hdl/gowin/60B/gowin_pll/pll_ddr3_mod.v" type="file.verilog" enable="1"/>
+        <File path="hdl/gowin/60B/gowin_pll/pll_mDRP_intf.v" type="file.verilog" enable="1"/>
+        <File path="hdl/gowin/60B/gowin_pll/pll_usb.v" type="file.verilog" enable="1"/>
         <File path="hdl/memory/apple_memory.sv" type="file.verilog" enable="1"/>
-        <File path="hdl/sound/iir_filter.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/support/iir_filter_gw5a.v" type="file.verilog" enable="1"/>
         <File path="hdl/top.sv" type="file.verilog" enable="1"/>
-        <File path="hdl/usb_hid_host/usb_hid_host.v" type="file.verilog" enable="1"/>
-        <File path="hdl/usb_hid_host/usb_hid_host_rom.v" type="file.verilog" enable="1"/>
-        <File path="src/pll_init.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/audio/audio_sample_buffer.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/audio/audio_sample_cdc.sv" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/audio/maud_measure.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/audio/sdp_engine.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/auxch/aux_channel.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/auxch/aux_interface.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/auxch/channel_managemnt.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/auxch/dp_aux_messages.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/auxch/dp_register_decode.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/auxch/edid_decode.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/auxch/hotplug_decode.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/auxch/link_signal_mgmt.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/core/idle_pattern_inserter.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/core/insert_training_pattern.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/core/main_stream_processing.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/core/scrambler_all_channels.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/core/scrambler_reset_inserter.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/core/skew_channels.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/dp_transmitter.sv" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/gowin/afe_adjust_seq.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/gowin/benz_encode.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/gowin/enc_8b10b.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/gowin/lane_encoder_8b10b.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/gowin/transceiver_bank_gowin.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/gowin/gowin_plls.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/video/dp_video_timing.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/video/msa_inserter_1ch.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/video/msa_inserter_2ch.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/video/msa_inserter_4ch.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/video/pixel_cdc_fifo.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/displayport/video/video_stream_packer.v" type="file.verilog" enable="1"/>
         <File path="../../hdl/bus/a2bus_control_if.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/bus/a2bus_if.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/bus/a2bus_timing.sv" type="file.verilog" enable="1"/>
+        <File path="../../hdl/bus/gs_detector.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/ddr3/ddr3_port_cdc.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/ddr3/ddr3_ports.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/debug/debugoverlay.sv" type="file.verilog" enable="1"/>
@@ -36,15 +74,6 @@
         <File path="../../hdl/disk/hdd.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/f18a/f18a.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/f18a/f18a_gpu_if.sv" type="file.verilog" enable="1"/>
-        <File path="../../hdl/hdmi/audio_clock_regeneration_packet.sv" type="file.verilog" enable="1"/>
-        <File path="../../hdl/hdmi/audio_info_frame.sv" type="file.verilog" enable="1"/>
-        <File path="../../hdl/hdmi/audio_sample_packet.sv" type="file.verilog" enable="1"/>
-        <File path="../../hdl/hdmi/auxiliary_video_information_info_frame.sv" type="file.verilog" enable="1"/>
-        <File path="../../hdl/hdmi/hdmi.sv" type="file.verilog" enable="1"/>
-        <File path="../../hdl/hdmi/packet_assembler.sv" type="file.verilog" enable="1"/>
-        <File path="../../hdl/hdmi/packet_picker.sv" type="file.verilog" enable="1"/>
-        <File path="../../hdl/hdmi/source_product_description_info_frame.sv" type="file.verilog" enable="1"/>
-        <File path="../../hdl/hdmi/tmds_channel.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/memory/a2mem_if.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/memory/mem_if_mux.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/memory/mem_port_if.sv" type="file.verilog" enable="1"/>
@@ -53,11 +82,14 @@
         <File path="../../hdl/slots/slotmaker.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/slots/slotmaker_config_if.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/sound/apple_speaker.sv" type="file.verilog" enable="1"/>
+        <File path="../../hdl/sound/core_audio_mix.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/sound/audio_out.v" type="file.verilog" enable="1"/>
         <File path="../../hdl/sound/audio_timing.sv" type="file.verilog" enable="1"/>
         <File path="hdl/sound/ensoniq_bsram.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/sound/doc5503.sv" type="file.verilog" enable="1"/>
+        <File path="../../hdl/sound/doc5503_pipelined.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/sound/sound_glu.sv" type="file.verilog" enable="1"/>
+        <File path="../../hdl/sound/doc_fetch_cache.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/ssc/super_serial_card.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/supersprite/supersprite.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/support/YM2149.sv" type="file.verilog" enable="1"/>
@@ -74,7 +106,8 @@
         <File path="../../hdl/video/apple_video_gen.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/video/direct_display.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/video/f18a_gen.sv" type="file.verilog" enable="1"/>
-        <File path="../../hdl/video/framebuffer_480p.sv" type="file.verilog" enable="1"/>
+        <File path="../../hdl/video/framebuffer_1080p.sv" type="file.verilog" enable="1"/>
+        <File path="../../hdl/video/scanline_dim.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/video/framebuffer_writer.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/video/pixel_stream_if.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/video/scan_timer.sv" type="file.verilog" enable="1"/>
@@ -96,10 +129,10 @@
         <File path="../../hdl/support/via6522.vhd" type="file.vhdl" enable="1"/>
         <File path="hdl/a2mega.cst" type="file.cst" enable="1"/>
         <File path="hdl/a2mega.sdc" type="file.sdc" enable="1"/>
-        <File path="hdl/usb_hid_host/usb_hid_host_rom.mem" type="file.other" enable="1"/>
         <File path="../../hdl/disk/diskii.hex" type="file.other" enable="1"/>
         <File path="../../hdl/disk/hdd_rom.hex" type="file.other" enable="1"/>
         <File path="../../hdl/slots/slots.hex" type="file.other" enable="1"/>
         <File path="../../hdl/video/video.hex" type="file.other" enable="1"/>
+        <File path="../../hdl/displayport/video/video_sched_1080p_2l.hex" type="file.other" enable="1"/>
     </FileList>
 </Project>

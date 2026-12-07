@@ -1,215 +1,201 @@
-// Mega 60K A2FPGA Pin Constraints File
-
-
-// Clock
+// a2p25 displayport2 board revision — pin constraints
+// (PCBWay order W567440ASS59). Against displayport1 three balls are new:
+// L6 slot-power sense, G2/G1 the dedicated ESP32 UART; nothing moved. This
+// file does NOT suit a displayport1 board (L6 has no net there and takes no
+// pull here). Apple bus unchanged from rev 0 except D7 (B3). HyperRAM, DP AUX/HPD, ESP32 OPI and the LED are new;
+// the HDMI, QSPI/LCAM, I2S and UART balls of rev 0 are reused by them.
+// The D-PHY M0 quad and JTAG/RECONFIG/DONE are dedicated pads (no entries).
 
 IO_LOC  "clk" E2;
 IO_PORT "clk" IO_TYPE=LVCMOS33 PULL_MODE=NONE BANK_VCCIO=3.3;
-
-// UART
-
-IO_LOC "uart_tx" B3;
-IO_PORT "uart_tx" IO_TYPE=LVCMOS33 PULL_MODE=UP;
-
-IO_LOC "uart_rx" C3;
-IO_PORT "uart_rx" IO_TYPE=LVCMOS33 PULL_MODE=UP;
-
-
-// HDMI
-
-IO_LOC  "tmds_clk_p" G1,G2;
-IO_PORT "tmds_clk_p" IO_TYPE=LVCMOS33D PULL_MODE=NONE DRIVE=8;
-
-IO_LOC  "tmds_d_p[0]" K4,J4;
-IO_PORT "tmds_d_p[0]" IO_TYPE=LVCMOS33D PULL_MODE=NONE DRIVE=8;
-
-IO_LOC  "tmds_d_p[1]" K2,K1;
-IO_PORT "tmds_d_p[1]" IO_TYPE=LVCMOS33D PULL_MODE=NONE DRIVE=8;
-
-IO_LOC  "tmds_d_p[2]" L1,L2;
-IO_PORT "tmds_d_p[2]" IO_TYPE=LVCMOS33D PULL_MODE=NONE DRIVE=8;
-
-// Apple II Bus Interface
-
-// Bus Transceiver Control Lines
-
 IO_LOC  "a2_bus_oe" H5;
 IO_PORT "a2_bus_oe" IO_TYPE=LVCMOS33 PULL_MODE=UP;
-
+// Slot 5 V rail present: a 22k/33k divider shared with an open-drain
+// supervisor (about 3.0 V with the Apple on). NO pull: a weak pull would load
+// the divider. Same circuit as the a2mega 1.0a5 ball V19.
+IO_LOC  "bus_pwr_active" L6;
+IO_PORT "bus_pwr_active" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+// Dedicated UART to the ESP32's UART0, named from the FPGA's side.
+IO_LOC  "uart_rx" G2;      // ESP32_TX: ESP32 TXD0 -> FPGA
+IO_PORT "uart_rx" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+IO_LOC  "uart_tx" G1;      // ESP32_RX: FPGA -> ESP32 RXD0
+IO_PORT "uart_tx" IO_TYPE=LVCMOS33 PULL_MODE=UP;
 IO_LOC  "a2_a_dir" J5;
 IO_PORT "a2_a_dir" IO_TYPE=LVCMOS33 PULL_MODE=UP;
-
 IO_LOC  "a2_d_dir" E11;
 IO_PORT "a2_d_dir" IO_TYPE=LVCMOS33 PULL_MODE=UP;
-
-// Bus Control Lines
-
 IO_LOC  "a2_rw_n" E10;
 IO_PORT "a2_rw_n" IO_TYPE=LVCMOS33 PULL_MODE=UP;
-
 IO_LOC  "a2_inh_n" A11;
 IO_PORT "a2_inh_n" IO_TYPE=LVCMOS33 PULL_MODE=UP;
-
 IO_LOC  "a2_reset_n" A10;
 IO_PORT "a2_reset_n" IO_TYPE=LVCMOS33 PULL_MODE=UP;
-
 IO_LOC  "a2_rdy_n" D11;
 IO_PORT "a2_rdy_n" IO_TYPE=LVCMOS33 PULL_MODE=UP;
-
 IO_LOC  "a2_irq_n" D10;
 IO_PORT "a2_irq_n" IO_TYPE=LVCMOS33 PULL_MODE=UP;
-
 IO_LOC  "a2_dma_n" C11;
 IO_PORT "a2_dma_n" IO_TYPE=LVCMOS33 PULL_MODE=UP;
-
 IO_LOC  "a2_nmi_n" C10;
 IO_PORT "a2_nmi_n" IO_TYPE=LVCMOS33 PULL_MODE=UP;
-
 IO_LOC  "a2_mb20" G10;
 IO_PORT "a2_mb20" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
 IO_LOC  "a2_sync_n" B11;
 IO_PORT "a2_sync_n" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
 IO_LOC  "a2_m2sel_n" J10;
 IO_PORT "a2_m2sel_n" IO_TYPE=LVCMOS33 PULL_MODE=UP;
-
-IO_LOC  "a2_res_out_n" B10;
-IO_PORT "a2_res_out_n" IO_TYPE=LVCMOS33 PULL_MODE=UP;
-
-IO_LOC  "a2_int_out_n" G4;
-IO_PORT "a2_int_out_n" IO_TYPE=LVCMOS33 PULL_MODE=UP;
-
-IO_LOC  "a2_int_in_n" H4;
-IO_PORT "a2_int_in_n" IO_TYPE=LVCMOS33 PULL_MODE=UP;
-
-IO_LOC  "a2_dma_out_n" H1;
-IO_PORT "a2_dma_out_n" IO_TYPE=LVCMOS33 PULL_MODE=UP;
-
-IO_LOC  "a2_dma_in_n" H2;
-IO_PORT "a2_dma_in_n" IO_TYPE=LVCMOS33 PULL_MODE=UP;
-
-// Bus Clock Lines
-
 IO_LOC  "a2_phi1" H11;
 IO_PORT "a2_phi1" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
 IO_LOC  "a2_q3" H10;
 IO_PORT "a2_q3" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
 IO_LOC  "a2_7M" G11;
 IO_PORT "a2_7M" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
-// Bus Data Lines
-
 IO_LOC  "a2_d[0]" L9;
 IO_PORT "a2_d[0]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
 IO_LOC  "a2_d[1]" K9;
 IO_PORT "a2_d[1]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
-//SSPI
 IO_LOC  "a2_d[2]" J8;
-//IO_LOC  "a2_d[2]" R17;
 IO_PORT "a2_d[2]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
-//SSPI
 IO_LOC  "a2_d[3]" K8;
-//IO_LOC  "a2_d[3]" P16;
 IO_PORT "a2_d[3]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
 IO_LOC  "a2_d[4]" F7;
 IO_PORT "a2_d[4]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
 IO_LOC  "a2_d[5]" F6;
 IO_PORT "a2_d[5]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
 IO_LOC  "a2_d[6]" E8;
 IO_PORT "a2_d[6]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
-IO_LOC  "a2_d[7]" E3;
+IO_LOC  "a2_d[7]" B3;   // D7 moved from E3 (now HyperRAM RWDS) to B3
 IO_PORT "a2_d[7]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
-// Bus Address Lines
-
 IO_LOC  "a2_a[0]" L5;
 IO_PORT "a2_a[0]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
 IO_LOC  "a2_a[1]" K5;
 IO_PORT "a2_a[1]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
 IO_LOC  "a2_a[2]" H8;
 IO_PORT "a2_a[2]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
-// SSPI
 IO_LOC  "a2_a[3]" H7;
-//IO_LOC  "a2_a[3]" L14;
 IO_PORT "a2_a[3]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
-//SSPI
 IO_LOC  "a2_a[4]" G7;
-//IO_LOC  "a2_a[4]" L15;
 IO_PORT "a2_a[4]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
 IO_LOC  "a2_a[5]" G8;
 IO_PORT "a2_a[5]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
 IO_LOC  "a2_a[6]" F5;
 IO_PORT "a2_a[6]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
 IO_LOC  "a2_a[7]" G5;
 IO_PORT "a2_a[7]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
 IO_LOC  "a2_a[8]" K7;
 IO_PORT "a2_a[8]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
 IO_LOC  "a2_a[9]" J7;
 IO_PORT "a2_a[9]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
 IO_LOC  "a2_a[10]" L7;
 IO_PORT "a2_a[10]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
 IO_LOC  "a2_a[11]" L8;
 IO_PORT "a2_a[11]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
 IO_LOC  "a2_a[12]" L10;
 IO_PORT "a2_a[12]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
 IO_LOC  "a2_a[13]" K10;
 IO_PORT "a2_a[13]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
 IO_LOC  "a2_a[14]" K11;
 IO_PORT "a2_a[14]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
 IO_LOC  "a2_a[15]" L11;
 IO_PORT "a2_a[15]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
 
-IO_LOC  "esp32_spi_sclk" J11;
-IO_PORT "esp32_spi_sclk" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-IO_LOC  "esp32_spi_miso" J1;
-IO_PORT "esp32_spi_miso" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-IO_LOC  "esp32_spi_mosi" J2;
-IO_PORT "esp32_spi_mosi" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+// DisplayPort AUX (TLVDS pair, bank 2 at 3.3 V) and PD-derived HPD from the ESP32
+IO_LOC  "dp_aux_p" L2,L1;
+IO_PORT "dp_aux_p" IO_TYPE=LVDS25 PULL_MODE=DOWN BANK_VCCIO=3.3;
+IO_LOC  "dp_hpd" B2;
+IO_PORT "dp_hpd" IO_TYPE=LVCMOS33 PULL_MODE=DOWN;
 
-IO_LOC  "esp32_parl_frame" L4;
-IO_PORT "esp32_parl_frame" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-IO_LOC  "esp32_parl_clk" B2;
-IO_PORT "esp32_parl_clk" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-IO_LOC  "esp32_parl_d[0]" C2;
-IO_PORT "esp32_parl_d[0]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-IO_LOC  "esp32_parl_d[1]" F2;
-IO_PORT "esp32_parl_d[1]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-IO_LOC  "esp32_parl_d[2]" F1;
-IO_PORT "esp32_parl_d[2]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-IO_LOC  "esp32_parl_d[3]" A1;
-IO_PORT "esp32_parl_d[3]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+// HyperRAM U6
+IO_LOC  "hr_ck" J11;
+IO_PORT "hr_ck" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "hr_cs_n" C3;
+IO_PORT "hr_cs_n" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "hr_rwds" E3;
+IO_PORT "hr_rwds" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "hr_dq[0]" L4;
+IO_LOC  "hr_dq[1]" L3;
+IO_LOC  "hr_dq[2]" J1;
+IO_LOC  "hr_dq[3]" J2;
+IO_LOC  "hr_dq[4]" G4;
+IO_LOC  "hr_dq[5]" H4;
+IO_LOC  "hr_dq[6]" H1;
+IO_LOC  "hr_dq[7]" H2;
+IO_PORT "hr_dq[0]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_PORT "hr_dq[1]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_PORT "hr_dq[2]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_PORT "hr_dq[3]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_PORT "hr_dq[4]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_PORT "hr_dq[5]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_PORT "hr_dq[6]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_PORT "hr_dq[7]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
 
-IO_LOC  "esp32_i2s_bclk" L3;
-IO_PORT "esp32_i2s_bclk" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-IO_LOC  "esp32_i2s_data" D1;
-IO_PORT "esp32_i2s_data" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-IO_LOC  "esp32_i2s_lrclk" E1;
-IO_PORT "esp32_i2s_lrclk" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+// ESP32-S3 OPI link (ESP32 master): CLK D1, D0-D7 = C2 F2 F1 A1 K1 K2 J4 K4
+IO_LOC  "esp_sclk" D1;
+IO_PORT "esp_sclk" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC  "esp_data[0]" C2;
+IO_PORT "esp_data[0]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC  "esp_data[1]" F2;
+IO_PORT "esp_data[1]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC  "esp_data[2]" F1;
+IO_PORT "esp_data[2]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC  "esp_data[3]" A1;
+IO_PORT "esp_data[3]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC  "esp_data[4]" K1;
+IO_PORT "esp_data[4]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC  "esp_data[5]" K2;
+IO_PORT "esp_data[5]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC  "esp_data[6]" J4;
+IO_PORT "esp_data[6]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC  "esp_data[7]" K4;
+IO_PORT "esp_data[7]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
 
+// FPGA LED (active high)
+IO_LOC  "led" B10;
+IO_PORT "led" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
 
-
+// ---- Audio IIR filter: pin its 32 MULT12X12 to the middle-right of the one DSP
+// row (DSP_R19[0..27] is every DSP block on the GW5A-25). Left free the filter
+// landed over the DP channel-management / D-PHY cluster at the left (clk100,
+// clk_tx knife-edges) and the HyperRAM PHY's IO-edge flops drifted; the filter's
+// own paths have a 3-cycle budget (a2p25.sdc), so its cells may sit anywhere.
+// 2026-11-18 experiment, ed's hypothesis (fixed DSP positions, not density).
+// The cells are explicit MULT12X12 instances in hdl/support/iir_filter_gw5a.v
+// (m_q_* in IIR_filter, m_r_* in each tap), so these names hold in every
+// GowinSynthesis version; the inferred-multiply names (q_h0_0_s0 ...) they
+// replaced existed only in 1.9.12 and broke the 1.9.11.03 Education build CI
+// uses (CT1135, 2026-11-20).
+// m_q_h3/l3 (x cx[39:33] = 0) and m_q_h2/l2 (x cx[32:22] = 1) were folded away
+// when the products were inferred; as primitives they stay (32 cells, 16 blocks)
+// and are pinned just right of the others so they cannot drift left either.
+INS_LOC "i_audio_out/IIR_filter/m_q_h3" DSP_R19[25][A];
+INS_LOC "i_audio_out/IIR_filter/m_q_l3" DSP_R19[25][B];
+INS_LOC "i_audio_out/IIR_filter/m_q_h2" DSP_R19[26][A];
+INS_LOC "i_audio_out/IIR_filter/m_q_l2" DSP_R19[26][B];
+INS_LOC "i_audio_out/IIR_filter/m_q_h0" DSP_R19[11][A];
+INS_LOC "i_audio_out/IIR_filter/m_q_l0" DSP_R19[11][B];
+INS_LOC "i_audio_out/IIR_filter/m_q_h1" DSP_R19[12][A];
+INS_LOC "i_audio_out/IIR_filter/m_q_l1" DSP_R19[12][B];
+INS_LOC "i_audio_out/IIR_filter/iir_tap_0/m_r_0h" DSP_R19[13][A];
+INS_LOC "i_audio_out/IIR_filter/iir_tap_0/m_r_0l" DSP_R19[13][B];
+INS_LOC "i_audio_out/IIR_filter/iir_tap_0/m_r_1h" DSP_R19[14][A];
+INS_LOC "i_audio_out/IIR_filter/iir_tap_0/m_r_1l" DSP_R19[14][B];
+INS_LOC "i_audio_out/IIR_filter/iir_tap_0/m_r_2h" DSP_R19[15][A];
+INS_LOC "i_audio_out/IIR_filter/iir_tap_0/m_r_2l" DSP_R19[15][B];
+INS_LOC "i_audio_out/IIR_filter/iir_tap_0/m_r_3h" DSP_R19[16][A];
+INS_LOC "i_audio_out/IIR_filter/iir_tap_0/m_r_3l" DSP_R19[16][B];
+INS_LOC "i_audio_out/IIR_filter/iir_tap_1/m_r_0h" DSP_R19[17][A];
+INS_LOC "i_audio_out/IIR_filter/iir_tap_1/m_r_0l" DSP_R19[17][B];
+INS_LOC "i_audio_out/IIR_filter/iir_tap_1/m_r_1h" DSP_R19[18][A];
+INS_LOC "i_audio_out/IIR_filter/iir_tap_1/m_r_1l" DSP_R19[18][B];
+INS_LOC "i_audio_out/IIR_filter/iir_tap_1/m_r_2h" DSP_R19[19][A];
+INS_LOC "i_audio_out/IIR_filter/iir_tap_1/m_r_2l" DSP_R19[19][B];
+INS_LOC "i_audio_out/IIR_filter/iir_tap_1/m_r_3h" DSP_R19[20][A];
+INS_LOC "i_audio_out/IIR_filter/iir_tap_1/m_r_3l" DSP_R19[20][B];
+INS_LOC "i_audio_out/IIR_filter/iir_tap_2/m_r_0h" DSP_R19[21][A];
+INS_LOC "i_audio_out/IIR_filter/iir_tap_2/m_r_0l" DSP_R19[21][B];
+INS_LOC "i_audio_out/IIR_filter/iir_tap_2/m_r_1h" DSP_R19[22][A];
+INS_LOC "i_audio_out/IIR_filter/iir_tap_2/m_r_1l" DSP_R19[22][B];
+INS_LOC "i_audio_out/IIR_filter/iir_tap_2/m_r_2h" DSP_R19[23][A];
+INS_LOC "i_audio_out/IIR_filter/iir_tap_2/m_r_2l" DSP_R19[23][B];
+INS_LOC "i_audio_out/IIR_filter/iir_tap_2/m_r_3h" DSP_R19[24][A];
+INS_LOC "i_audio_out/IIR_filter/iir_tap_2/m_r_3l" DSP_R19[24][B];

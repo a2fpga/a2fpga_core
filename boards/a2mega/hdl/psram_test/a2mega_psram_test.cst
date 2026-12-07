@@ -1,0 +1,61 @@
+// a2mega 1.0a5 standalone PSRAM test — physical constraints
+// Ball map: docs/a2mega_pinmap_1_0a5.csv (BTB extraction from the a2-mega
+// KiCad 1.0a5 branch, boards/a2mega/tools/btb_pinmap.py; ball functions
+// checked against the Gowin IDE PBGA484A package databases of both dies).
+//
+// One file for both SOMs: every ball below is a plain 3.3 V I/O on the
+// GW5AT-60B (banks 6/7/8, which the carrier already runs at 3.3 V: Apple
+// bus, GS socket, BUS_PWR_ACTIVE) and on the GW5AST-138B (bank 5 for the
+// PSRAM, bank 3/4 for the rest). The SOM pushbutton (AB13, the one ball
+// whose bank voltage differs between the dies) is not used here.
+
+// 50 MHz SOM oscillator
+IO_LOC  "clk50_in" V22;
+IO_PORT "clk50_in" IO_TYPE=LVCMOS33 PULL_MODE=NONE BANK_VCCIO=3.3;
+
+// PSRAM U10 (APS6408L-3OBMx Xccela as shipped; HyperRAM footprint). CK# (B1)
+// is grounded on 1.0a5 and RESET# (A4) is unconnected: fine for both parts
+// (the Xccela part has no CK# and is reset with the Global Reset frame).
+// RWDS/DQS idles Hi-Z during the command phase on the Xccela part; the pad
+// pull-down gives the controller a defined level there (no board part).
+IO_LOC  "hr_ck" AB15;
+IO_PORT "hr_ck" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "hr_cs_n" AA15;
+IO_PORT "hr_cs_n" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "hr_rwds" Y16;
+IO_PORT "hr_rwds" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "hr_dq[0]" V14;
+IO_LOC  "hr_dq[1]" V15;
+IO_LOC  "hr_dq[2]" W15;
+IO_LOC  "hr_dq[3]" V13;
+IO_LOC  "hr_dq[4]" T14;
+IO_LOC  "hr_dq[5]" AA14;
+IO_LOC  "hr_dq[6]" U15;
+IO_LOC  "hr_dq[7]" W14;
+IO_PORT "hr_dq[0]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_PORT "hr_dq[1]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_PORT "hr_dq[2]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_PORT "hr_dq[3]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_PORT "hr_dq[4]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_PORT "hr_dq[5]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_PORT "hr_dq[6]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_PORT "hr_dq[7]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+
+// Console UART = the ESP32's UART0 (unchanged from 1.0a3, J2.66/68).
+// uart_rx = data FROM the ESP32 (net ESP32_TX), uart_tx = data TO it.
+IO_LOC  "uart_tx" H13;
+IO_PORT "uart_tx" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+IO_LOC  "uart_rx" G13;
+IO_PORT "uart_rx" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+
+// Carrier LEDs D2 (R31) / D3 (R32), active low, anodes on +3V3
+IO_LOC  "led[0]" D15;
+IO_PORT "led[0]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC  "led[1]" D14;
+IO_PORT "led[1]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+
+// Apple bus transceivers held disabled. On 1.0a5 the FPGA reaches
+// FPGA_BUS_~OE through Q2 (source), whose gate is BUS_PWR_ACTIVE; the
+// transceivers' own pull-up disables them whenever Q2 is off.
+IO_LOC  "a2_bus_oe" U21;
+IO_PORT "a2_bus_oe" IO_TYPE=LVCMOS33 PULL_MODE=UP;

@@ -40,6 +40,7 @@
 //`define VIDEO_FRAMEBUFFER
 
 `include "datetime.svh"
+`include "a2n20v2_enhanced_profile.vh"
 
 module top #(
     parameter int CLOCK_SPEED_HZ = 54_000_000,
@@ -48,24 +49,24 @@ module top #(
     parameter bit SCANLINES_ENABLE = 0,
     parameter bit APPLE_SPEAKER_ENABLE = 0,
 
-    parameter bit SUPERSPRITE_ENABLE = 1,
+    parameter bit SUPERSPRITE_ENABLE = `A2_FEATURE_SUPERSPRITE,
     parameter bit [7:0] SUPERSPRITE_ID = 1,
     parameter bit SUPERSPRITE_FORCE_VDP_OVERLAY = 0,
 
-    parameter bit MOCKINGBOARD_ENABLE = 1,
+    parameter bit MOCKINGBOARD_ENABLE = `A2_FEATURE_MOCKINGBOARD,
     parameter bit [7:0] MOCKINGBOARD_ID = 2,
 
-    parameter bit SUPERSERIAL_ENABLE = 1,
+    parameter bit SUPERSERIAL_ENABLE = `A2_FEATURE_SUPERSERIAL,
     parameter bit SUPERSERIAL_IRQ_ENABLE = 1,
     parameter bit [7:0] SUPERSERIAL_ID = 3,
 
-    parameter bit DISK_II_ENABLE = 1,
+    parameter bit DISK_II_ENABLE = `A2_FEATURE_DISK_II,
     parameter bit [7:0] DISK_II_ID = 4,
 
-    parameter bit UTHERNET2_ENABLE = 1,
+    parameter bit UTHERNET2_ENABLE = `A2_FEATURE_UTHERNET2,
     parameter bit [7:0] UTHERNET2_ID = 5,
 
-    parameter bit HDD_ENABLE = 1,
+    parameter bit HDD_ENABLE = `A2_FEATURE_HDD,
     parameter bit [7:0] HDD_ID = 6,
 
     // Videx VideoTerm 80-column card: framebuffer (_fb) builds only, and
@@ -73,13 +74,13 @@ module top #(
     parameter bit VIDEX_ENABLE = 1,
     parameter bit [7:0] VIDEX_ID = 7,
 
-    parameter bit ENSONIQ_ENABLE = 1,
+    parameter bit ENSONIQ_ENABLE = `A2_FEATURE_ENSONIQ,
     parameter bit ENSONIQ_MONO_MIX = 0, // If true, mono mix is used instead of stereo
 
     parameter bit CLEAR_APPLE_VIDEO_RAM = 1,    // Clear video ram on startup
     parameter bit SHADOW_ALL_MEMORY = 0,        // Shadoow all memory in SDRAM, not just video ram
     parameter bit HDMI_SLEEP_ENABLE = 0,        // Sleep HDMI output on CPU stop
-    parameter bit FORCE_DEBUG_OVERLAY = 0,      // Always show the debug overlay on the HDMI output
+    parameter bit FORCE_DEBUG_OVERLAY = `A2_INSTR_FORCE_DEBUG_OVERLAY,  // Always show the debug overlay on the HDMI output
     parameter bit IRQ_OUT_ENABLE = 1,           // Allow driving IRQ to Apple bus
     parameter bit BUS_DATA_OUT_ENABLE = 1,      // Allow driving data to Apple bus
 
@@ -485,7 +486,6 @@ module top #(
     wire sw_scanlines_w = !dip_switches_n_w[0];
     wire sw_apple_speaker_w = !dip_switches_n_w[1];
     wire sw_slot_7_w = !dip_switches_n_w[2];
-    wire sw_gs_w = !dip_switches_n_w[3];
 
     IOBUF a2_bridge_d_iobuf[7:0] (
         .O  (a2_bridge_d_buf_w),
@@ -493,6 +493,8 @@ module top #(
         .I  (a2_bridge_d_o_w),
         .OEN(!a2_bridge_d_oe_w)
     );
+
+    wire [7:0] gs_status_w;
 
     apple_bus #(
         .CLOCK_SPEED_HZ(CLOCK_SPEED_HZ),
@@ -527,7 +529,8 @@ module top #(
 
         .dip_switches_n_o(dip_switches_n_w),
 
-        .sleep_o(sleep_w)
+        .sleep_o(sleep_w),
+        .gs_status_o(gs_status_w)
     );
 
     // Memory
@@ -689,6 +692,7 @@ module top #(
     // serves it from a .hdv/.po image into the HDD_MEM_PORT SDRAM window via
     // XFER SPACE 1, then pulses ack and the card streams it to the 6502
     // through its sector buffer.
+    wire storage_settled_w;     // from the connector: MCU mount pass over (or no MCU)
     HDD #(
         .ENABLE(HDD_ENABLE),
         .ID(HDD_ID)
@@ -702,7 +706,8 @@ module top #(
 `else
         .ram_hdd_if(mem_ports[HDD_MEM_PORT]),
 `endif
-        .volumes(hdd_volumes)
+        .volumes(hdd_volumes),
+        .storage_settled_i(storage_settled_w)
     );
 
     // Bus event FIFO
@@ -783,6 +788,7 @@ module top #(
         .mcu_ready_o(mcu_ready_w),
         .standalone_o(standalone_w),
         .mcu_access_stb_o(mcu_access_stb_w),
+        .storage_settled_o(storage_settled_w),
         .scratch_o(mcu_scratch_w),
         .cardrom_active_i(1'b0),        // CardROM excised
         .cardrom_release_o(),           // CardROM excised
@@ -958,6 +964,7 @@ module top #(
         .RESYNC_THRESHOLD(2)
     ) scan_timer (
         .a2bus_if(a2bus_if),
+        .reset_n_i(a2bus_if.system_reset_n),
         .scanline_o(scanline_w),
         .hsync_o(hsync_w),
         .vsync_o(vsync_w),
@@ -1014,7 +1021,7 @@ module top #(
 
         .a2mem_if(a2mem_if),
         .video_control_if(video_control_if),
-        .sw_gs_i(sw_gs_w),
+        .sw_gs_i(a2bus_if.sw_gs),
 
         .pixel_stream(apple_ps),
 
@@ -1439,7 +1446,7 @@ module top #(
 
             .a2mem_if(a2mem_if),
             .video_control_if(video_control_if),
-            .sw_gs_i(sw_gs_w),
+            .sw_gs_i(a2bus_if.sw_gs),
 
             .pixel_stream(apple_ps),
 
@@ -1777,18 +1784,14 @@ module top #(
         .speaker_o(speaker_audio_w)
     );
 
-    // Extend all the unsigned audio signals to 13 bits
-    wire [12:0] speaker_audio_ext_w = {speaker_audio_w, 12'b0};
-    wire [12:0] ssp_audio_ext_w = {ssp_audio_w, 3'b0};
-    wire [12:0] mb_audio_l_ext_w = {mb_audio_l, 3'b0};
-    wire [12:0] mb_audio_r_ext_w = {mb_audio_r, 3'b0};
 
     wire signed [15:0] core_audio_l_w;
     wire signed [15:0] core_audio_r_w;
-    // Combine all the audio sources into a single 16-bit signed audio signal
-    // This could theoretically overflow by 1 bit and clip, but unlikely
-    assign core_audio_l_w = sg_audio_l + ssp_audio_ext_w + mb_audio_l_ext_w + speaker_audio_ext_w;
-    assign core_audio_r_w = sg_audio_r + ssp_audio_ext_w + mb_audio_r_ext_w + speaker_audio_ext_w;
+    // Saturating mix (hdl/sound/core_audio_mix.sv): Mockingboard gain is a
+    // live select (shift 3 + gain; power-up 2 = << 5 since 2026-11-17, it was
+    // quiet beside the DOC), sum clamped.
+    core_audio_mix i_audio_mix_l (.sg_i(sg_audio_l), .ssp_i(ssp_audio_w), .mb_i(mb_audio_l), .mb_gain_i(2'd2), .spk_i(speaker_audio_w), .out_o(core_audio_l_w));
+    core_audio_mix i_audio_mix_r (.sg_i(sg_audio_r), .ssp_i(ssp_audio_w), .mb_i(mb_audio_r), .mb_gain_i(2'd2), .spk_i(speaker_audio_w), .out_o(core_audio_r_w));
 
     // CDC to shift audio to the pixel clock domain from the logic clock domain
 
@@ -1913,7 +1916,8 @@ module top #(
     wire [7:0] debug_b_w;
     DebugOverlay #(
         .VERSION(`BUILD_DATETIME),  // 14-digit timestamp version
-        .ENABLE(1'b1)
+        .ENABLE(`A2_INSTR_DEBUG_OVERLAY),
+        .NUM_HEX_BYTES(9)
     ) debug_overlay (
         .clk_i          (clk_pixel_w),
         .reset_n (device_reset_n_w),
@@ -1928,7 +1932,9 @@ module top #(
         // (rolling; frozen while an SHR game draws = writes not reaching
         // the bus capture), [3]=CAPTURED M2B0 WRITES (IIgs bank-E1 style),
         // [4]=line not ready, [5]=max line lag, [6]=shadow write-queue
-        // drops, [7]=GLU write-queue drops.
+        // drops, [7]=GLU write-queue drops, [8]=GS autodetect status
+        // (hi nibble 5=auto GS, 4=DIP GS, 2=IIe lockout, 0=none;
+        // lo nibble = detection event count).
         .hex_values ({
             mcu_scratch_w[7:0],
             mcu_scratch_w[31:24],
@@ -1937,7 +1943,8 @@ module top #(
             fb_dbg_line_not_ready_w,
             fb_dbg_line_lag_max_w,
             wq_drops_w,
-            glu_drops_w
+            glu_drops_w,
+            gs_status_w
         }),
 `else
         .hex_values ({
@@ -1948,7 +1955,8 @@ module top #(
             mcu_scratch_w[39:32],   // scratch4: status flag bits
             8'h0,
             8'h0,
-            8'h0
+            8'h0,
+            gs_status_w             // GS autodetect status (5x=auto GS, 2x=IIe)
         }),
 `endif
 

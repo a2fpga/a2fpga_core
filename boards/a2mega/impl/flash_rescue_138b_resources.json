@@ -1,0 +1,29 @@
+{
+"board": "a2mega",
+"modules": {
+"flash_rescue_top": {
+"alu": 24,
+"bsram": 0,
+"dsp": 0,
+"lut": 387,
+"reg": 264,
+"rom16": 0,
+"ssram": 0
+}
+},
+"pnr_totals": {
+"CLS": [
+275,
+69120
+],
+"Logic": [
+411,
+138240
+],
+"Register": [
+264,
+139095
+]
+},
+"project": "flash_rescue_138b"
+}

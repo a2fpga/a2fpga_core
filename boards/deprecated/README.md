@@ -1,6 +1,7 @@
 # boards/deprecated
 
-> Status: these three projects were moved out of the active board list. Nothing here is under development; the shared HDL under `hdl/` may still change
+> Status (2026-10-25): created when these three projects were moved out of the active board
+> list. Nothing here is under development; the shared HDL under `hdl/` may still change
 > underneath them, and nobody rebuilds them to check.
 
 These are historical development boards that are not active, or builds for existing boards
@@ -32,4 +33,5 @@ ones predate the 2026 work on the shared HDL and have not been rebuilt since.
 The shared modules these projects use are maintained for the active boards (`a2n20v2`,
 `a2n20v2-Enhanced`, `a2mega`, `a2p25`); a change there is not tested against the deprecated
 projects. The GS build's design record (the SDRAM framebuffer workplan) is in
-[a2n20v2-GS/docs/](a2n20v2-GS/docs/).
+[a2n20v2-GS/docs/archive/](a2n20v2-GS/docs/archive/README.md); the SDRAM framebuffer itself
+lives on in `hdl/video/sdram_framebuffer.sv` and the Enhanced `_fb` build.

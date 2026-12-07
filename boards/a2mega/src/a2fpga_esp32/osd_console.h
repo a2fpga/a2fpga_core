@@ -3,8 +3,8 @@
  *
  * Every subsystem (WiFi, disk serving, menu) appends one line per STATE
  * CHANGE via osd_log() instead of owning the screen and continuously
- * repainting. Backed by the FPGA OSD text page (fpga_screen) + the OSD
- * overlay takeover (reg A2REG_VIDEO_ENABLE).
+ * repainting. Backed by the FPGA OSD text page (fpga_screen) + the video
+ * takeover (reg A2REG_VIDEO_ENABLE).
  *
  * Visibility model:
  *   - osd_console_show(): take over the Apple II display, repaint the log.
@@ -29,6 +29,10 @@ void osd_console_hide(void);          /* return the screen to the Apple II */
 /* While locked out (the menu owns the screen), show() requests from other
  * threads are ignored and osd_log() only buffers — the menu is never stomped. */
 void osd_console_set_lockout(bool lockout);
+
+/* Copy up to max buffered lines (oldest first) into snap for the telnet
+ * backlog replay; returns the number of lines copied. */
+int osd_console_snapshot(char snap[][40], int max);
 
 #ifdef __cplusplus
 }
