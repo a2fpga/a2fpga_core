@@ -189,11 +189,29 @@ Sipeed's current stock firmware uses a two-stage boot with specific flash addres
 
 ### Deployment Strategy
 
-**Primary target: Stage 2 at 0x40000** — Sipeed's Stage 1 stays at 0x0 providing FT2232-compatible USB JTAG+UART bridge. When no JTAG host is connected, Stage 1 chain-loads our firmware. Our firmware provides its own JTAG (GPIO bitbang), SPI master for FPGA communication, and FT2232-compatible USB bridge.
+**The eFuse state decides the layout.** There is no single address that works
+on both board types; `a2n20-mcu-program --install` probes and branches.
 
-**Fused boards**: Flash our firmware at 0x40000. Sipeed's encrypted Stage 1 at 0x0 validates against eFuse and chain-loads us.
+**Fused boards — Stage 2 at 0x40000.** Sipeed's encrypted Stage 1 stays at 0x0
+providing the FT2232-compatible USB JTAG+UART bridge, validates against eFuse,
+and chain-loads our firmware when no JTAG host is connected. The FT2232 *device*
+build then provides its own JTAG (GPIO bitbang), SPI master for FPGA
+communication, and FT2232-compatible USB bridge.
 
-**Unfused boards**: Flash unencrypted `friend_20k` (MiSTeryNano) at 0x0 as Stage 1, our firmware at 0x40000. Same two-stage behavior without eFuse dependency.
+**Unfused boards — firmware at 0x0.** The encrypted Sipeed image cannot boot
+here at all, and the only plaintext alternative, `friend_20k` (MiSTeryNano),
+is a bare FT2232D emulator with **no Stage 2 chain-loader** — so there is no
+two-stage option. Our firmware is installed at 0x0 directly, replacing it.
+
+Consequences specific to unfused boards:
+
+- **No FT2232 bridge**, so `openFPGALoader` cannot reach the board. The
+  USB-host build presents no USB device to a PC at all (it owns the OTG port
+  as a host), so a perfectly working board looks absent.
+- **FPGA updates move to the OSD** "FPGA UPDATE" menu, which reads the Gowin
+  `.bin` off the storage volume (`tools/fs2bin` derives one from a `.fs`).
+- **Boot mode still works** via the UPDATE button, so the MCU can always be
+  reflashed from a PC.
 
 See `docs/bl616_ecosystem.md` for detailed field update procedures and board variant handling.
 
@@ -377,42 +395,58 @@ address. It flashes either firmware build:
   [`firmware_host/`](firmware_host/).
 
 ```bash
+# Recommended — probes the eFuse state and picks the right layout:
+./tools/a2n20-mcu-program --install \
+    --firmware firmware_host/build/build_out/a2n20_bl616_host_bl616.bin
+
 # Interactive (guides you through boot mode), auto-detect strategy:
 ./tools/a2n20-mcu-program
 
-# Flash the host build explicitly:
+# Update a FUSED board's Stage 2 in place, keeping its Stage 1:
 ./tools/a2n20-mcu-program --stage2 \
     --firmware firmware_host/build/build_out/a2n20_bl616_host_bl616.bin
 ```
 
 On a **fused** board (enumerates as "USB Debugger"), the signed Sipeed Stage 1
 at `0x0` is kept and firmware is written as Stage 2 at `0x40000`; Stage 1
-chain-loads it when no PC is attached.
+chain-loads it when no PC is attached. Bare `--stage2` is an update shortcut
+for that case only — on an **unfused** board it writes to an address nothing
+will ever load from. Use `--install` unless you already know which kind of
+board you have.
 
-> **First-time setup on a new board: flash BOTH stages.** Boards arrive with a
-> factory Stage 1 that may **not** chain-load 0x40000 — fused boards can carry
-> an old Sipeed image predating chain-load support. Flash only `--stage2` on
-> such a board and the write verifies perfectly but the app never runs: the
-> status LED goes **blue at power-on, then off** (the FPGA gives up waiting for
-> the MCU and falls back to standalone mode). The recommended first-time
-> command flashes a known-good Stage 1 too:
+> **First-time setup on a new board: use `--install`.** The right flash layout
+> depends on the board's eFuse state, and there is no single command that is
+> correct for both kinds:
 >
 > ```bash
-> ./tools/a2n20-mcu-program --stage1 --stage2 \
+> ./tools/a2n20-mcu-program --install \
 >     --firmware firmware_host/build/build_out/a2n20_bl616_host_bl616.bin \
 >     --port /dev/cu.usbmodemXXXX --non-interactive
 > ```
 >
-> Bare `--stage1` (no path) is safe on any board: it probes the eFuse state
-> over the BootROM and auto-selects the correct image (signed Sipeed partner
-> image for fused boards — which also upgrades old non-chaining Stage 1s —
-> `friend_20k` for unfused). Note that bare `--stage2` defaults to the FT2232
-> **device** build; always pass `--firmware` explicitly when you want the host
-> build.
+> `--install` probes the eFuse state over the BootROM and picks:
+>
+> | Board | Stage 1 at 0x0 | Firmware | Why |
+> |---|---|---|---|
+> | **Fused** | Sipeed partner image | `0x40000` | Stage 1 chain-loads it; reflashing also upgrades old Stage 1s that predate chain-load support |
+> | **Unfused** | *(replaced by firmware)* | `0x0` | `friend_20k` — the only Stage 1 that boots on unfused silicon — has **no chain-loader**, so `0x40000` is unreachable |
+>
+> Both wrong layouts fail the same silent way: the write verifies perfectly,
+> the app never runs, and the status LED goes **blue at power-on, then off**
+> (the FPGA gives up waiting for the MCU and falls back to standalone mode).
+>
+> On unfused boards, installing at `0x0` replaces the FT2232 bridge and
+> `openFPGALoader` can no longer reach the board; use the OSD **FPGA UPDATE**
+> menu (which takes the `.bin`, not the `.fs`). Boot mode via UPDATE always
+> works, so the board is never stranded.
+>
+> Note that bare `--stage2` defaults to the FT2232 **device** build; always
+> pass `--firmware` explicitly when you want the host build.
 
 **Non-interactive / scripted / agent use.** Put the board in boot mode first
 (hold UPDATE while connecting USB-C to the Debug port — it appears as
-`/dev/cu.usbmodemXXXX`), then drive the flash without prompts:
+`/dev/cu.usbmodemXXXX` on macOS, `/dev/ttyACM0` on Linux), then drive the
+flash without prompts (substitute your port in the examples below):
 
 ```bash
 ./tools/a2n20-mcu-program --stage2 \
@@ -544,11 +578,17 @@ the MCU is dead, and no firmware support is required.
 Field signatures observed in practice:
 
 - **Blue → off, board otherwise works but no USB/disk/network:** the app at
-  0x40000 never runs. Almost always a factory Stage 1 without chain-load
-  support — reflash with `--stage1 --stage2` (see the first-time setup note in
-  the Flash section). The DebugOverlay still works in this state (it's
-  FPGA-rendered; its version datestamp is the *gateware* build, not proof the
-  MCU is alive).
+  0x40000 never runs. Two distinct causes, and the eFuse state tells them
+  apart — check it first with `--detect` in boot mode, don't guess:
+  - **Unfused board** (`sign=0, encrypt=0`): the firmware should never have
+    been at 0x40000 at all. No Stage 1 that boots on unfused silicon can
+    chain-load it. Reinstall at 0x0 with `--install`.
+  - **Fused board**: a factory Stage 1 predating chain-load support.
+    Reflashing Stage 1 upgrades it — `--install` does this too.
+
+  In both cases the write verifies perfectly, so a clean flash log proves
+  nothing. The DebugOverlay still works in this state (it's FPGA-rendered;
+  its version datestamp is the *gateware* build, not proof the MCU is alive).
 - **Green → yellow:** a USB device enumerated, then dropped off the bus. See
   the USB notes below.
 

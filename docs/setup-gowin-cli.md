@@ -31,6 +31,23 @@ Idempotent and safe to re-run. If it reports "nothing to fix", a newer Gowin bui
 the issue upstream. For full GUI use, see `tools/gowin_eda_mac_fixer.sh`. Details:
 [`../tools/README.md`](../tools/README.md#macos-setup).
 
+## 2b. Linux (Ubuntu 24.04) notes
+
+Unpack the Education tarball into `/opt/gowin` (so `gw_sh` is `/opt/gowin/IDE/bin/gw_sh`).
+One-time fix: Gowin's bundled FreeType is too old for the system fontconfig
+(`undefined symbol: FT_Done_MM_Var`), so move it aside:
+
+```bash
+mkdir -p /opt/gowin/IDE/lib/_disabled && mv /opt/gowin/IDE/lib/libfreetype.so.6 /opt/gowin/IDE/lib/_disabled/
+```
+
+`tools/build.sh` handles the rest on Linux automatically. If you run `gw_sh` by hand, set:
+
+- `QT_QPA_PLATFORM=offscreen` and unset `QT_IM_MODULE` / `QT_ACCESSIBILITY` (otherwise
+  "no Qt platform plugin could be initialized" or "Cannot mix incompatible Qt library").
+- `TCL_LIBRARY=/opt/gowin/IDE/lib/tcl8.6`. The compiled-in Tcl library path is wrong, so
+  `prebuild.tcl` fails with `invalid command name "clock"`.
+
 ## 3. The `gw_sh` path
 
 ```

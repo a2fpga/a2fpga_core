@@ -33,11 +33,11 @@ Build first if the `.bin` is missing (T-Head toolchain, clean build, explicit
 1. **Ask the user to put the board in ROM boot mode** (physical, only they can
    do it): disconnect USB → hold the **UPDATE** button (behind HDMI) → connect
    USB-C to the **Debug** port → release. It then enumerates as a Bouffalo CDC
-   device, e.g. `/dev/cu.usbmodemXXXX`. Wait for them to confirm.
+   device, e.g. `/dev/cu.usbmodemXXXX` (macOS) or `/dev/ttyACM0` (Linux). Wait for them to confirm.
 
 2. **Confirm boot mode and find the port** (do not flash yet):
    ```bash
-   ls /dev/cu.usbmodem*          # the boot-mode CDC port
+   ls /dev/cu.usbmodem* /dev/ttyACM* 2>/dev/null   # the boot-mode CDC port (macOS / Linux)
    ./tools/a2n20-mcu-program --detect
    ```
    `--detect` labels a fused board "USB Debugger" in normal mode; in boot mode
@@ -48,8 +48,10 @@ Build first if the `.bin` is missing (T-Head toolchain, clean build, explicit
    ```bash
    ./tools/a2n20-mcu-program --stage2 \
        --firmware firmware_host/build/build_out/a2n20_bl616_host_bl616.bin \
-       --port /dev/cu.usbmodemXXXX --non-interactive --verify-flash
+       --port <PORT> --non-interactive --verify-flash
    ```
+   - `<PORT>` is the port from step 2. If system `python3` lacks pyserial/bflb-iot-tool
+     (stock Linux), run the tool as `.venv/bin/python tools/a2n20-mcu-program ...`.
    - `--non-interactive` never prompts, assumes boot mode, implies
      `--skip-verify`. The command exits **non-zero** on failure — check the exit
      code and look for the `[OK] ... flashed successfully` line. Do NOT trust a
