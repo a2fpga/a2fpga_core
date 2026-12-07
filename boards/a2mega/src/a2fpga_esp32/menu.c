@@ -1,7 +1,8 @@
 /*
  * menu.c — see menu.h for the model. 40x24 Apple II text overlay renderer,
  * gamepad navigation, screens for status / disk images / slots / network /
- * firmware / settings, and a generic file picker (no text input anywhere).
+ * bluetooth / firmware / settings, and a generic file picker (no text input
+ * anywhere).
  *
  * a2mega ESP32 port of the a2n20v2-Enhanced firmware_host/menu.c:
  *   - input comes from the FPGA pad readback regs (fpga_pad_poll) instead of
@@ -24,15 +25,24 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_system.h"
+#include "esp_heap_caps.h"
 
 #include "fpga_link.h"
 #include "fpga_screen.h"
 #include "osd_console.h"
 #include "settings.h"
 #include "disk.h"
+#include "gs_socket.h"
 #include "fpgaupdate.h"
 #include "net_status.h"
 #include "menu.h"
+#include "usbhost.h"
+#include "ble_hid.h"
+#include "fwupdate.h"
+#include "audio_ctl.h"
+#include "net_uplink.h"
+#include "usbeth.h"
+#include "wifi_bridge.h"
 
 static const char *TAG = "menu";
 
@@ -48,7 +58,7 @@ static const char *TAG = "menu";
 /* Gateware build stamp, indexed reg (write index, read ASCII digit). Not in
  * a2fpga_regs.h because older a2mega cores may not implement it — the reader
  * degrades to "(NO VERSION REG)" when the digits don't come back. */
-#define A2REG_CORE_BUILD  0x3Fu
+#define A2REG_CORE_BUILD  0x7Eu   /* was 0x3F until the 2026-10-22 merge: 0x3F is the a2mega SERDES status */
 
 /* ---- display modes ------------------------------------------------------ */
 typedef enum { VIEW_APPLE, VIEW_CONSOLE, VIEW_MENU } view_t;
@@ -65,7 +75,9 @@ typedef enum {
     MI_TOGGLE,    /* LEFT/RIGHT/A flip: on_change(id, dir)                */
 } mi_type_t;
 
-#define MENU_MAX_ITEMS 64
+/* A full picker listing plus its fixed rows (DIR/UP or AUTO/EJECT) must fit,
+ * or mi_add() silently overwrites the last row. */
+#define MENU_MAX_ITEMS (DISK_LIST_MAX + 8)
 #define MENU_LABEL_LEN 38          /* full row when the value is empty */
 #define MENU_VALUE_COL 26          /* label clip when a value is shown */
 #define MENU_VALUE_LEN 12
@@ -85,7 +97,7 @@ typedef struct menu_screen {
     bool (*on_back)(void);             /* optional: B pressed; true = stay */
 } menu_screen_t;
 
-static menu_item_t s_items[MENU_MAX_ITEMS];
+static menu_item_t *s_items;           /* MENU_MAX_ITEMS, PSRAM (menu_init) */
 static int         s_nitems;
 
 /* navigation stack */
@@ -153,6 +165,7 @@ static void paint(void)
     int top = s_scroll[s_depth];
 
     fpga_link_lock();                  /* keep the frame update atomic */
+    fpga_screen_begin_frame();         /* draw into the mirror, send the diff */
     fpga_screen_clear();
 
     char bar[41];
@@ -187,6 +200,7 @@ static void paint(void)
 
     put_row(23, " A:OK B:BACK Y:CONSOLE SELECT:APPLE II ", true);
 
+    fpga_screen_end_frame();
     fpga_reg_write(A2REG_VIDEO_ENABLE, 1);
     fpga_link_unlock();
 }
@@ -255,7 +269,7 @@ static void save_settings_status(void)
 }
 
 /* ---- gateware build stamp ------------------------------------------------ */
-/* Read the gateware build stamp via indexed reg 0x3F (write index, read
+/* Read the gateware build stamp via indexed reg 0x7E (write index, read
  * ASCII digit). Cores predating the register return zeros -> unknown. */
 static bool fpga_core_version(char *out, size_t cap)
 {
@@ -505,9 +519,10 @@ static void slots_enter(void)
 
 /* ======================= SCREEN: FILE PICKER ============================== */
 /* Generic list-of-files picker: fills a target settings name field. */
-static disk_list_ent_t s_pick_ents[DISK_LIST_MAX];
+static disk_list_ent_t *s_pick_ents;   /* DISK_LIST_MAX, PSRAM (menu_init) */
 static int   s_pick_count;
 static bool  s_pick_fpga;                      /* FPGA bitstream picker mode */
+static bool  s_pick_mcu;                       /* MCU firmware (.bin) picker mode */
 static char  s_pick_path[SETTINGS_NAME_LEN];   /* current subdir ("" = root) */
 static char *s_pick_target;            /* settings field to write */
 static const char *const *s_pick_exts; /* NULL-terminated extension list */
@@ -559,7 +574,7 @@ static void picker_choose(int id)
         return;
     }
 
-    if (s_pick_fpga) {                         /* update file selected */
+    if (s_pick_fpga || s_pick_mcu) {           /* update file selected */
         char full[SETTINGS_NAME_LEN];
         int n;
         if (s_pick_path[0])
@@ -571,7 +586,7 @@ static void picker_choose(int id)
             set_status(" PATH TOO LONG");
             return;
         }
-        fpgaupdate_request(full);
+        if (s_pick_mcu) fwupdate_request(full); else fpgaupdate_request(full);
         screen_pop();                          /* back to the update screen */
         return;
     }
@@ -613,7 +628,7 @@ static void picker_build(void)
         m = mi_add(MI_ACTION, "(UP ONE DIRECTORY)", "");
         m->action = picker_choose;
         m->id = -3;
-    } else if (!s_pick_fpga) {
+    } else if (!s_pick_fpga && !s_pick_mcu) {
         m = mi_add(MI_ACTION, "(AUTO - BUILT-IN NAMES)", "");
         m->action = picker_choose;
         m->id = -1;
@@ -634,6 +649,8 @@ static void picker_build(void)
     }
     if (!s_pick_count)
         mi_add(MI_INFO, "NO MATCHING IMAGES OR FOLDERS", "");
+    else if (s_pick_count >= DISK_LIST_MAX)
+        mi_add(MI_INFO, "(LIST FULL - MORE FILES NOT SHOWN)", "");
 }
 
 static const menu_screen_t SCR_PICKER = { "CHOOSE IMAGE", picker_build };
@@ -642,6 +659,7 @@ static void picker_open(char *target, const char *const *exts,
                         uint8_t eject_bit)
 {
     s_pick_fpga      = false;
+    s_pick_mcu       = false;
     s_pick_target    = target;
     s_pick_exts      = exts;
     s_pick_eject_bit = eject_bit;
@@ -775,9 +793,44 @@ static void fmt_ip(char *out, int cap, const uint8_t ip[4])
     snprintf(out, cap, "%d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]);
 }
 
+static void status_refresh(int id);
+
 static void net_build(void)
 {
     a2_settings_t *st = settings();
+    char v[MENU_VALUE_LEN + 8];
+
+    /* Which uplink carries the Apple II's (Uthernet II) frames right now,
+     * and how many have gone each way: the on-screen answer to "did that
+     * go over the wire or over WiFi?" */
+    mi_add(MI_INFO, "UTHERNET UPLINK", net_uplink_name());
+    {
+        uint32_t rx = 0, tx = 0;
+        usbeth_apple_counts(&rx, &tx);
+        if (usbeth_present()) {
+            uint8_t mac[6] = {0};
+            usbeth_mac(mac);
+            char l[MENU_LABEL_LEN + 1];
+            snprintf(l, sizeof(l), "USB ETH %02X:%02X:%02X:%02X:%02X:%02X",
+                     mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+            mi_add(MI_INFO, l, usbeth_link_up() ? "LINK UP" : "NO LINK");
+            uint32_t ip = usbeth_ip();
+            snprintf(l, sizeof(l), "USB ETH IP %u.%u.%u.%u",
+                     (unsigned)(ip & 0xFF), (unsigned)((ip >> 8) & 0xFF),
+                     (unsigned)((ip >> 16) & 0xFF), (unsigned)((ip >> 24) & 0xFF));
+            mi_add(MI_INFO, ip ? l : "USB ETH IP -", "");
+        } else {
+            mi_add(MI_INFO, "USB ETH", "NO ADAPTER");
+        }
+        snprintf(v, sizeof(v), "%lu/%lu", (unsigned long)rx, (unsigned long)tx);
+        mi_add(MI_INFO, "USB A2 FRAMES RX/TX", v);
+        wifi_bridge_apple_counts(&rx, &tx);
+        snprintf(v, sizeof(v), "%lu/%lu", (unsigned long)rx, (unsigned long)tx);
+        mi_add(MI_INFO, "WIFI A2 FRAMES RX/TX", v);
+    }
+    menu_item_t *r = mi_add(MI_ACTION, "REFRESH", "");
+    r->action = status_refresh;
+    mi_add(MI_INFO, "", "");
 
     /* WiFi STA status (read-only; SSID/password come from wifi.txt / CLI) */
     mi_add(MI_INFO, "WIFI", net_connected() ? "CONNECTED" : "OFFLINE");
@@ -789,12 +842,27 @@ static void net_build(void)
         mi_add(MI_INFO, l, "");
     }
     {
+        /* signal strength: an Apple II case is a shielded box, and whether
+         * WiFi gets in (it does, via the back-panel openings) is worth seeing */
+        int rssi = net_rssi();
+        if (net_connected() && rssi) {
+            const char *q = rssi > -50 ? "EXCELLENT" : rssi > -60 ? "GOOD" :
+                            rssi > -70 ? "FAIR"      : rssi > -80 ? "WEAK" : "POOR";
+            char l[MENU_LABEL_LEN + 1];
+            snprintf(l, sizeof(l), "SIGNAL %d DBM (%s)", rssi, q);
+            mi_add(MI_INFO, l, "");
+        } else {
+            mi_add(MI_INFO, "SIGNAL -", "");
+        }
+    }
+    {
+        /* in the label: a 15-character address does not fit the value column */
         uint32_t ip = net_ip();
-        char v[MENU_VALUE_LEN + 4];
-        snprintf(v, sizeof(v), "%u.%u.%u.%u",
+        char l[MENU_LABEL_LEN + 1];
+        snprintf(l, sizeof(l), "IP ADDRESS %u.%u.%u.%u",
                  (unsigned)(ip & 0xFF), (unsigned)((ip >> 8) & 0xFF),
                  (unsigned)((ip >> 16) & 0xFF), (unsigned)((ip >> 24) & 0xFF));
-        mi_add(MI_INFO, "IP ADDRESS", (net_connected() && ip) ? v : "-");
+        mi_add(MI_INFO, (net_connected() && ip) ? l : "IP ADDRESS -", "");
     }
     mi_add(MI_INFO, "", "");
 
@@ -802,7 +870,6 @@ static void net_build(void)
     m->on_change = net_change;
 
     if (!st->dhcp_enable) {
-        char v[16];
         fmt_ip(v, sizeof(v), st->static_ip);
         m = mi_add(MI_SUBMENU, "STATIC IP", v);
         m->action = net_edit; m->id = 0;
@@ -843,7 +910,12 @@ static void status_build(void)
         fpga_pad_state_t pad;
         fpga_pad_poll(&pad);
         mi_add(MI_INFO, "GAMEPAD",
+               usbhost_pad_present() ? "USB HOST PAD" :
+               usbhost_hid_present() ? "USB HOST HID" :
+               ble_hid_connected()   ? "BLUETOOTH" :
                !pad.present ? "NONE" : pad.is_pad ? "PRESENT" : "OTHER HID");
+        mi_add(MI_INFO, "USB PORT", usbhost_status_str());
+        mi_add(MI_INFO, "BLUETOOTH", ble_hid_state_str());
     }
     mi_add(MI_INFO, "WIFI", net_connected() ? "CONNECTED" : "OFFLINE");
     mi_add(MI_INFO, "", "");
@@ -889,6 +961,7 @@ static void fpga_pick(int id)
 {
     (void)id;
     s_pick_fpga      = true;
+    s_pick_mcu       = false;
     s_pick_target    = NULL;
     s_pick_exts      = k_fpga_exts;
     s_pick_eject_bit = 0;
@@ -908,6 +981,7 @@ static void fpga_install(int id)
     s_fw_installing = true;
     ESP_LOGW(TAG, "FPGA core install committed");
     fpga_link_lock();
+    fpga_screen_begin_frame();
     fpga_screen_clear();
     put_row(0,  "           UPDATING FPGA CORE           ", true);
     put_row(4,  "  THE SCREEN WILL GO COMPLETELY DARK    ", false);
@@ -920,6 +994,7 @@ static void fpga_install(int id)
     put_row(15, "  DARK, RE-FLASH THE FPGA FROM A PC     ", false);
     put_row(16, "  (SEE THE BOARD README).               ", false);
     put_row(23, "            DO NOT POWER OFF            ", true);
+    fpga_screen_end_frame();
     fpga_reg_write(A2REG_VIDEO_ENABLE, 1);
     fpga_link_unlock();
     fpgaupdate_commit();   /* the disk task takes it from here */
@@ -929,6 +1004,34 @@ static void fpga_cancel(int id)
 {
     (void)id;
     fpgaupdate_cancel();
+    screen_refresh();
+}
+
+/* MCU firmware update (fwupdate.c): pick a .bin on the volume, install
+ * into the inactive OTA slot, restart. */
+static void mcu_pick(int id)
+{
+    (void)id;
+    s_pick_fpga      = false;
+    s_pick_mcu       = true;
+    s_pick_target    = NULL;
+    s_pick_exts      = k_fpga_exts;            /* "bin" */
+    s_pick_eject_bit = 0;
+    s_pick_path[0]   = ' ';
+    picker_load();
+    screen_push(&SCR_PICKER);
+}
+static void mcu_install(int id)
+{
+    (void)id;
+    fwupdate_commit();
+    set_status(" INSTALLING MCU FIRMWARE");
+    screen_refresh();
+}
+static void mcu_cancel(int id)
+{
+    (void)id;
+    fwupdate_cancel();
     screen_refresh();
 }
 
@@ -947,8 +1050,35 @@ static void firmware_build(void)
         mi_add(MI_INFO, b, "");
     }
     mi_add(MI_INFO, "", "");
-    mi_add(MI_INFO, "MCU UPDATES: REFLASH THE ESP32 OVER", "");
-    mi_add(MI_INFO, "ITS OWN USB-C PORT (NO SD UPDATE).", "");
+    {
+        char b[MENU_LABEL_LEN + 1];
+        snprintf(b, sizeof(b), "MCU SLOT: %s", fwupdate_running_slot());
+        mi_add(MI_INFO, b, "");
+    }
+    switch (fwupdate_state()) {
+    case FWU_IDLE:
+        m = mi_add(MI_ACTION, "UPDATE MCU (.BIN ON VOLUME)", "");
+        m->action = mcu_pick;
+        break;
+    case FWU_CHECKING:
+    case FWU_INSTALL_REQ:
+    case FWU_INSTALLING:
+    case FWU_DONE:
+        mi_add(MI_INFO, fwupdate_message(), "");
+        break;
+    case FWU_READY:
+        mi_add(MI_INFO, fwupdate_message(), "");
+        m = mi_add(MI_ACTION, "INSTALL MCU FIRMWARE NOW", "");
+        m->action = mcu_install;
+        m = mi_add(MI_ACTION, "CANCEL MCU UPDATE", "");
+        m->action = mcu_cancel;
+        break;
+    case FWU_ERROR:
+        mi_add(MI_INFO, fwupdate_message(), "");
+        m = mi_add(MI_ACTION, "UPDATE MCU (.BIN ON VOLUME)", "");
+        m->action = mcu_pick;
+        break;
+    }
     mi_add(MI_INFO, "", "");
 
     switch (fpgaupdate_state()) {
@@ -994,8 +1124,65 @@ static void settings_do_reset(int id)
     screen_refresh();
 }
 
+static void gs_socket_change(int id, int dir)
+{
+    (void)id; (void)dir;
+    settings()->gs_socket_off = !settings()->gs_socket_off;
+    save_settings_status();
+    gs_socket_apply();
+    screen_refresh();
+}
+
+static void mb_volume_change(int id, int dir)
+{
+    (void)id;
+    int sh = audio_mb_shift() + (dir < 0 ? -1 : 1);
+    if (sh < AUDIO_MB_SHIFT_MIN) sh = AUDIO_MB_SHIFT_MAX;
+    if (sh > AUDIO_MB_SHIFT_MAX) sh = AUDIO_MB_SHIFT_MIN;
+    settings()->mb_volume = (uint8_t)(sh - AUDIO_MB_SHIFT_MIN + 1);
+    save_settings_status();
+    audio_ctl_apply();                    /* live, no reload */
+    screen_refresh();
+}
+
+static void hub_retry_change(int id, int dir)
+{
+    (void)id; (void)dir;
+    settings()->usb_hub_retry_perport = !settings()->usb_hub_retry_perport;
+    save_settings_status();
+    screen_refresh();
+}
+
 static void settings_build(void)
 {
+    {
+        menu_item_t *v = mi_add(MI_CHOICE, "MOCKINGBOARD VOLUME", audio_mb_label());
+        v->on_change = mb_volume_change;
+        char info[MENU_LABEL_LEN + 1];
+        snprintf(info, sizeof(info), "AY SUM << %d  (CORE POWER-UP << 5)", audio_mb_shift());
+        mi_add(MI_INFO, info, "");
+        mi_add(MI_INFO, "", "");
+    }
+    {
+        menu_item_t *g = mi_add(MI_TOGGLE, "GS SOCKET 65816",
+                                settings()->gs_socket_off ? "OFF" : "AUTO");
+        g->on_change = gs_socket_change;
+        mi_add(MI_INFO, gs_socket_state_str(), "");
+        mi_add(MI_INFO, "", "");
+    }
+    {
+        menu_item_t *u = mi_add(MI_TOGGLE, "USB HUB PORT RETRY",
+                                settings()->usb_hub_retry_perport ? "PER-PORT" : "ALL PORTS");
+        u->on_change = hub_retry_change;
+        if (!settings()->usb_hub_retry_perport) {
+            mi_add(MI_INFO, "A GANGED HUB CYCLES EVERY PORT: DONGLE", "");
+            mi_add(MI_INFO, "AND ETHERNET REATTACH (<1 S, MAX 3X)", "");
+        } else {
+            mi_add(MI_INFO, "A HUB WITH GANGED POWER IS REFUSED;", "");
+            mi_add(MI_INFO, "ALL PORTS: CYCLE IT, DONGLE REATTACHES", "");
+        }
+        mi_add(MI_INFO, "", "");
+    }
     mi_add(MI_INFO, "STORAGE", "SD CARD");
     mi_add(MI_INFO, "IMAGES LIVE ON THE MICRO-SD CARD", "");
     mi_add(MI_INFO, "", "");
@@ -1015,16 +1202,215 @@ static void settings_build(void)
 
 static const menu_screen_t SCR_SETTINGS = { "SETTINGS", settings_build };
 
+/* ======================= SCREEN: BLUETOOTH ================================ */
+/* BLE HID host (ble_hid.c): one paired remote / keyboard / gamepad. The
+ * PAIR screen lists HID advertisers while a 60 s scan runs; A on an entry
+ * connects + bonds, or the strongest is taken automatically after a
+ * countdown (a BLE-only user has no other way to pick). Both screens
+ * repaint on ble_hid_take_dirty() from menu_input(). */
+static const menu_screen_t SCR_BLE_PAIR;
+
+static void blepair_pick(int id)
+{
+    ble_hid_pair_select(id);           /* -1 = strongest */
+    screen_refresh();
+}
+
+static void blepair_again(int id)
+{
+    (void)id;
+    ble_hid_pair_begin();
+    screen_refresh();
+}
+
+static void blepair_build(void)
+{
+    menu_item_t *m;
+    bool scanning = ble_hid_pairing() && ble_hid_state() == BLEH_PAIR_SCAN;
+    if (scanning) {
+        mi_add(MI_INFO, "SCANNING - PUT THE DEVICE IN ITS", "");
+        mi_add(MI_INFO, "PAIRING MODE NOW", "");
+    } else {
+        mi_add(MI_INFO, ble_hid_message(), "");
+    }
+    mi_add(MI_INFO, "", "");
+    if (scanning) {
+        int n = ble_hid_candidates();
+        if (n) {
+            char b[MENU_LABEL_LEN + 1];
+            int secs = ble_hid_pair_auto_seconds();
+            if (secs >= 0)
+                snprintf(b, sizeof(b), "CONNECT STRONGEST (AUTO IN %2d S)", secs);
+            else
+                snprintf(b, sizeof(b), "CONNECT STRONGEST");
+            m = mi_add(MI_ACTION, b, "");
+            m->action = blepair_pick;
+            m->id = -1;
+            mi_add(MI_INFO, "", "");
+            for (int i = 0; i < n; i++) {
+                char name[MENU_LABEL_LEN + 1], rssi[MENU_VALUE_LEN + 1];
+                int r = 0;
+                if (!ble_hid_candidate(i, name, sizeof(name), NULL, 0, &r))
+                    continue;
+                snprintf(rssi, sizeof(rssi), "%d DBM", r);
+                m = mi_add(MI_ACTION, name, rssi);
+                m->action = blepair_pick;
+                m->id = i;
+            }
+        } else {
+            mi_add(MI_INFO, "(NO DEVICES FOUND YET)", "");
+        }
+    } else if (!ble_hid_pairing()) {
+        m = mi_add(MI_ACTION, "SCAN AGAIN", "");
+        m->action = blepair_again;
+    }
+    mi_add(MI_INFO, "", "");
+    mi_add(MI_INFO, ble_hid_pairing() ? "B: CANCEL" : "B: BACK", "");
+}
+
+static bool blepair_back(void)
+{
+    if (ble_hid_pairing())
+        ble_hid_pair_cancel();
+    return false;                      /* and leave the screen */
+}
+
+static const menu_screen_t SCR_BLE_PAIR = { "PAIR BLUETOOTH DEVICE", blepair_build, blepair_back };
+
+static void blepair_enter(int id)
+{
+    (void)id;
+    if (!ble_hid_available()) {
+        set_status(" BLUETOOTH HOST IS NOT RUNNING");
+        return;
+    }
+    ble_hid_pair_begin();
+    screen_push(&SCR_BLE_PAIR);
+}
+
+static void ble_forget(int id)
+{
+    (void)id;
+    ble_hid_forget();
+    set_status(" DEVICE FORGOTTEN");
+    screen_refresh();
+}
+
+static void ble_radio_change(int id, int dir)
+{
+    (void)id; (void)dir;
+    settings()->ble_off = !settings()->ble_off;
+    save_settings_status();
+    if (!settings()->ble_off && !ble_hid_available()) {
+        ble_hid_start();                  /* late start is fine */
+        set_status(" BLUETOOTH STARTING");
+    } else if (settings()->ble_off) {
+        set_status(" RADIO STAYS UP UNTIL THE NEXT BOOT");
+    }
+    screen_refresh();
+}
+
+static void ble_build(void)
+{
+    menu_item_t *m;
+    char b[MENU_LABEL_LEN + 1];
+    m = mi_add(MI_TOGGLE, "BLUETOOTH RADIO", settings()->ble_off ? "OFF" : "ON");
+    m->on_change = ble_radio_change;
+    mi_add(MI_INFO, "STATUS", ble_hid_state_str());
+    if (ble_hid_peer_known()) {
+        const char *nm = ble_hid_peer_name();
+        snprintf(b, sizeof(b), "DEVICE  %s", nm[0] ? nm : "(UNNAMED)");
+        mi_add(MI_INFO, b, "");
+        char a[18];
+        ble_hid_peer_addr_str(a, sizeof(a));
+        snprintf(b, sizeof(b), "ADDRESS %s", a);
+        mi_add(MI_INFO, b, "");
+    } else {
+        mi_add(MI_INFO, "DEVICE  (NONE PAIRED)", "");
+    }
+    mi_add(MI_INFO, "", "");
+    m = mi_add(MI_SUBMENU, "PAIR NEW DEVICE", "");
+    m->action = blepair_enter;
+    if (ble_hid_peer_known()) {
+        m = mi_add(MI_ACTION, "FORGET DEVICE", "");
+        m->action = ble_forget;
+    }
+    mi_add(MI_INFO, "", "");
+    if (ble_hid_message()[0]) {
+        mi_add(MI_INFO, ble_hid_message(), "");
+        mi_add(MI_INFO, "", "");
+    }
+    mi_add(MI_INFO, "BLE REMOTES, KEYBOARDS AND GAMEPADS", "");
+    mi_add(MI_INFO, "DRIVE THIS MENU LIKE THE USB ONES.", "");
+    mi_add(MI_INFO, "ONE DEVICE IS KEPT; IT RECONNECTS BY", "");
+    mi_add(MI_INFO, "ITSELF AFTER A BOOT. PAIRING A NEW", "");
+    mi_add(MI_INFO, "DEVICE REPLACES THE OLD ONE.", "");
+    if (!ble_hid_available()) {
+        mi_add(MI_INFO, "", "");
+        mi_add(MI_INFO, "BLUETOOTH HOST IS NOT RUNNING", "");
+    }
+}
+
+static const menu_screen_t SCR_BLUETOOTH = { "BLUETOOTH", ble_build };
+
+/* ======================= SCREEN: USB DEVICES ============================== */
+/* What the ESP32's USB host (usbhost.cpp) has enumerated on USB1: hubs and
+ * unclaimed devices included, so a stick that did not come up behind a hub
+ * is visible as absent (the a2n20v2-Enhanced menu had the same page). */
+static void usb_refresh(int id)
+{
+    (void)id;
+    screen_refresh();
+}
+
+static void usb_build(void)
+{
+    menu_item_t *m;
+    mi_add(MI_INFO, "USB1 PORT", usbhost_status_str());
+    mi_add(MI_INFO, "", "");
+    if (!usbhost_active()) {
+        mi_add(MI_INFO, "PORT IS IN DEVICE MODE (A COMPUTER", "");
+        mi_add(MI_INFO, "WAS ATTACHED AT BOOT): NO HOST", "");
+    } else {
+        usbhost_devinfo_t devs[8];
+        int n = usbhost_list(devs, 8);
+        if (!n)
+            mi_add(MI_INFO, "(NO DEVICES ENUMERATED)", "");
+        for (int i = 0; i < n; i++) {
+            char b[MENU_LABEL_LEN + 1];
+            snprintf(b, sizeof(b), "%u  %04X:%04X  %s%s", devs[i].addr, devs[i].vid, devs[i].pid,
+                     devs[i].kind, devs[i].served ? " *" : "");
+            mi_add(MI_INFO, b, "");
+            if (devs[i].product[0]) {
+                snprintf(b, sizeof(b), "   %s", devs[i].product);
+                mi_add(MI_INFO, b, "");
+            }
+        }
+    }
+    mi_add(MI_INFO, "", "");
+    m = mi_add(MI_ACTION, "REFRESH", "");
+    m->action = usb_refresh;
+    mi_add(MI_INFO, "", "");
+    mi_add(MI_INFO, "* = IN USE BY THIS FIRMWARE", "");
+    mi_add(MI_INFO, "THE HOST HAS 8 CHANNELS: A HUB TAKES", "");
+    mi_add(MI_INFO, "2, A STICK 3, A HID DONGLE 3 - USE", "");
+    mi_add(MI_INFO, "BLUETOOTH FOR REMOTES AND PADS.", "");
+}
+
+static const menu_screen_t SCR_USB = { "USB DEVICES", usb_build };
+
 /* ======================= SCREEN: ROOT ===================================== */
 static void root_enter(int id)
 {
     switch (id) {
-    case 0: screen_push(&SCR_STATUS);   break;
-    case 1: screen_push(&SCR_DISKS);    break;
-    case 2: slots_enter();             break;
-    case 3: screen_push(&SCR_NETWORK);  break;
-    case 4: screen_push(&SCR_FIRMWARE); break;
-    case 5: screen_push(&SCR_SETTINGS); break;
+    case 0: screen_push(&SCR_STATUS);    break;
+    case 1: screen_push(&SCR_DISKS);     break;
+    case 2: slots_enter();              break;
+    case 3: screen_push(&SCR_USB);       break;
+    case 4: screen_push(&SCR_NETWORK);   break;
+    case 5: screen_push(&SCR_BLUETOOTH); break;
+    case 6: screen_push(&SCR_FIRMWARE);  break;
+    case 7: screen_push(&SCR_SETTINGS);  break;
     }
 }
 
@@ -1033,9 +1419,11 @@ static void root_restart_mcu(int id)
     (void)id;
     ESP_LOGW(TAG, "user-requested ESP32 restart");
     fpga_link_lock();
+    fpga_screen_begin_frame();
     fpga_screen_clear();
     put_row(0,  "             RESTART ESP32              ", true);
     put_row(8,  "            RESTARTING...               ", false);
+    fpga_screen_end_frame();
     fpga_reg_write(A2REG_VIDEO_ENABLE, 1);
     fpga_link_unlock();
     vTaskDelay(pdMS_TO_TICKS(100));   /* let the frame land */
@@ -1045,10 +1433,10 @@ static void root_restart_mcu(int id)
 static void root_build(void)
 {
     static const char *const entries[] = {
-        "SYSTEM STATUS", "DISK IMAGES", "SLOT ASSIGNMENTS", "NETWORK",
-        "FIRMWARE", "SETTINGS"
+        "SYSTEM STATUS", "DISK IMAGES", "SLOT ASSIGNMENTS", "USB DEVICES",
+        "NETWORK", "BLUETOOTH", "FIRMWARE", "SETTINGS"
     };
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 8; i++) {
         menu_item_t *m = mi_add(MI_SUBMENU, entries[i], "");
         m->action = root_enter;
         m->id = i;
@@ -1164,10 +1552,36 @@ static void handle_button(uint16_t btn)
     paint();
 }
 
+/* Buttons queued from other threads (telnet mirror). OR-ed into the next
+ * menu_input() call, so remote keys ride the same edge detection as the
+ * pad. Safe from any thread (single word, consumed once). */
+static volatile uint16_t s_inject;
+static volatile bool     s_req_menu_view;
+
+void menu_inject(uint16_t buttons)
+{
+    s_inject |= buttons;
+}
+
+void menu_request_menu_view(void)
+{
+    s_req_menu_view = true;
+}
+
 void menu_input(uint16_t buttons)
 {
     if (s_fw_installing)
         return;   /* install page owns the screen until the core reloads */
+
+    uint16_t inj = s_inject;
+    s_inject = 0;
+    buttons |= inj;
+
+    if (s_req_menu_view) {
+        s_req_menu_view = false;
+        if (s_view != VIEW_MENU)
+            enter_view(VIEW_MENU);
+    }
 
     uint16_t pressed = buttons & (uint16_t)~s_prev_buttons;
     s_prev_buttons = buttons;
@@ -1189,9 +1603,34 @@ void menu_input(uint16_t buttons)
 
     /* FPGA update progress: keep the update screen live */
     if (s_view == VIEW_MENU && s_stack[s_depth] == &SCR_FIRMWARE &&
-        fpgaupdate_dirty() && !s_fw_installing) {
+        (fpgaupdate_dirty() || fwupdate_dirty()) && !s_fw_installing) {
         screen_refresh();
         paint();
+    }
+
+    /* Bluetooth screens: repaint on host events, once a second while the
+     * pairing countdown runs, and leave the PAIR screen once bonded (the
+     * BLUETOOTH screen then shows SETTING UP -> CONNECTED live). */
+    if (s_view == VIEW_MENU &&
+        (s_stack[s_depth] == &SCR_BLUETOOTH || s_stack[s_depth] == &SCR_BLE_PAIR)) {
+        static int64_t s_ble_tick_us;
+        int64_t now = esp_timer_get_time();
+        bool dirty = ble_hid_take_dirty();
+        if (s_stack[s_depth] == &SCR_BLE_PAIR && ble_hid_pair_auto_seconds() >= 0 &&
+            now - s_ble_tick_us >= 1000000) {
+            s_ble_tick_us = now;
+            dirty = true;
+        }
+        if (dirty) {
+            if (s_stack[s_depth] == &SCR_BLE_PAIR && !ble_hid_pairing() &&
+                ble_hid_pair_result() == 1 && s_depth > 0) {
+                screen_pop();
+                set_status(" PAIRED");
+            } else {
+                screen_refresh();
+            }
+            paint();
+        }
     }
 
     /* a requested rescan finished: refresh the visible screen */
@@ -1221,12 +1660,26 @@ void menu_tick(void)
     fpga_pad_state_t pad;
     fpga_pad_poll(&pad);
     /* Feed 0 when no gamepad is attached so releases are seen and held
-     * state clears; edge detection makes an unchanged word a no-op. */
-    menu_input((pad.present && pad.is_pad) ? pad.buttons : 0);
+     * state clears; edge detection makes an unchanged word a no-op.
+     * The ESP32's own USB host (usbhost.cpp: XInput pads, HID keyboards and
+     * remotes on the module's USB-C) and the BLE HID host (ble_hid.c) are
+     * OR-ed in, same A2PAD layout. */
+    ble_hid_poll();                    /* pairing countdown / auto-connect */
+    menu_input(((pad.present && pad.is_pad) ? pad.buttons : 0) | usbhost_buttons() | ble_hid_buttons());
 }
 
 void menu_init(void)
 {
+    /* item table (9 KB) + picker listing (8 KB): CPU-only data -> PSRAM,
+     * keeping the internal heap for USB/WiFi/BLE (heap diet 2026-11-19) */
+    if (!s_items) {
+        s_items = (menu_item_t *)heap_caps_calloc(MENU_MAX_ITEMS, sizeof(menu_item_t), MALLOC_CAP_SPIRAM);
+        if (!s_items) s_items = (menu_item_t *)calloc(MENU_MAX_ITEMS, sizeof(menu_item_t));
+    }
+    if (!s_pick_ents) {
+        s_pick_ents = (disk_list_ent_t *)heap_caps_calloc(DISK_LIST_MAX, sizeof(disk_list_ent_t), MALLOC_CAP_SPIRAM);
+        if (!s_pick_ents) s_pick_ents = (disk_list_ent_t *)calloc(DISK_LIST_MAX, sizeof(disk_list_ent_t));
+    }
     s_depth = 0;
     s_stack[0]  = &SCR_ROOT;
     s_cursor[0] = 0;

@@ -1,5 +1,17 @@
-// Mega 60K A2FPGA Pin Constraints File
-
+// Mega 60K A2FPGA Pin Constraints File — a2mega board rev 1.0a5
+// Ball map source: docs/a2mega_pinmap_1_0a5.csv (BTB extraction from the
+// a2-mega KiCad 1.0a5 branch; functions checked against the Gowin IDE
+// package databases). Derived from a2mega.cst (1.0a3) with ONLY the 1.0a5
+// deltas listed in docs/BRINGUP_1_0A5_PLAN.md:
+//   - LEDs D3/D4 (R14/P14) are gone; led[2]/led[3] now drive D5/D6 through
+//     R39/R40 on J3.49/51 = R16/P15
+//   - AUX pair PULL_MODE=NONE: the 1.0a5 carrier biases the pads itself
+//     (receiver divider + 100 ohm series, requirement 1(d))
+//   - DIP switch SW1 removed; its four nets are stubs (pulled up = off)
+//   - new carrier signals, not yet ports of top.sv, listed commented out:
+//     BUS_PWR_ACTIVE (V19), WS2812B_DIN (J14), the PSRAM (U10)
+// 1.0a3 boards keep using a2mega.cst; point the .gprj at this file for a
+// 1.0a5 board.
 //CLOCK_LOC "clk_hdmi_w" BUFG[0] = CLK;
 //CLOCK_LOC "clk_pixel_w" BUFG[1] = CLK;
 //CLOCK_LOC "rstn_r" BUFG[0] = SR;
@@ -16,42 +28,39 @@ IO_PORT "rst" IO_TYPE=LVCMOS15 PULL_MODE=NONE BANK_VCCIO=1.5;
 IO_LOC "button" AB13;
 IO_PORT "button" IO_TYPE=LVCMOS15 PULL_MODE=UP BANK_VCCIO=1.5; 
 
-// UART
+// UART (1.0a3: moved to the old USB-A balls — J2.66/68)
+// uart_rx = data FROM the ESP32 (net ESP32_TX), uart_tx = data TO it.
 
-IO_LOC "uart_tx" U15;
+IO_LOC "uart_tx" H13;
 IO_PORT "uart_tx" IO_TYPE=LVCMOS33 PULL_MODE=UP;
 
-IO_LOC "uart_rx" V14;
+IO_LOC "uart_rx" G13;
 IO_PORT "uart_rx" IO_TYPE=LVCMOS33 PULL_MODE=UP;
 
 
-// HDMI
+// DisplayPort (replaces HDMI on 1.0a3). Main-link lanes + 135 MHz refclk
+// are dedicated SERDES bumps configured in the PHY IP — no entries here.
+// AUX = pseudo-diff pair on the old HDMI clock balls (a true diff pair),
+// through the TUSB1046A onto SBU1/2; bias + AC coupling on the carrier.
+// HPD level/IRQ comes from the ESP32 (ESP32_GPIO0); pull-down so HPD
+// idles deasserted while the ESP32 is unprogrammed or booting.
 
-IO_LOC  "tmds_clk_p" G16,G15;
-IO_PORT "tmds_clk_p" IO_TYPE=LVCMOS33D PULL_MODE=NONE DRIVE=8;
+// CLOSED-LOOP AUX (08-30 port from dp_test, campaign-proven): true
+// LVDS pair with both-leg pulldowns (decays the AC-coupled stored
+// offset; see dp_aux_pad.sv rounds 6-10). Old pseudo-diff entries:
+//   IO_PORT "dp_aux_p"/"dp_aux_n" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+// 1.0a5: the carrier now biases the AUX pads itself (100 ohm series at the
+// BTB pins, 100k/43k and 100k/47k receiver dividers on the pad side,
+// requirement 1(d) of docs/board_1_0a4_requirements.md), so the on-die
+// pull-downs that stood in for that bias on 1.0a3 come off.
+IO_LOC  "dp_aux_p" G15,G16;
+IO_PORT "dp_aux_p" IO_TYPE=LVDS25 PULL_MODE=NONE;   // 1.0a5: the carrier biases the AUX pads (R35/R36 network). Bench 2026-11-27: with PULL_MODE=DOWN (the a2p25 setting) the Fangor monitor's replies vanished again (E:00, 1.0a3 signature); with NONE they decode. The Sceptre trains either way.
 
-IO_LOC  "tmds_d_p[0]" H14,J14;
-IO_PORT "tmds_d_p[0]" IO_TYPE=LVCMOS33D PULL_MODE=NONE DRIVE=8;
+IO_LOC  "dp_hpd" A19;
+IO_PORT "dp_hpd" IO_TYPE=LVCMOS33 PULL_MODE=DOWN;
 
-IO_LOC  "tmds_d_p[1]" H15,J15;
-IO_PORT "tmds_d_p[1]" IO_TYPE=LVCMOS33D PULL_MODE=NONE DRIVE=8;
-
-IO_LOC  "tmds_d_p[2]" J17,K17;
-IO_PORT "tmds_d_p[2]" IO_TYPE=LVCMOS33D PULL_MODE=NONE DRIVE=8;
-
-IO_LOC  "hdmi_hpd" K13;
-IO_PORT "hdmi_hpd" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-
-IO_LOC  "hdmi_cec" K14;
-IO_PORT "hdmi_cec" IO_TYPE=LVCMOS33 PULL_MODE=UP;
-
-IO_LOC  "hdmi_scl" M13;
-IO_PORT "hdmi_scl" IO_TYPE=LVCMOS33 PULL_MODE=UP;
-
-IO_LOC  "hdmi_sda" L13;
-IO_PORT "hdmi_sda" IO_TYPE=LVCMOS33 PULL_MODE=UP;
-
-// DIP Switches
+// DIP Switches — SW1 is NOT fitted on 1.0a5 (removed with the clock module);
+// the four nets still reach the BTB as stubs and read 1 (off) on the pull-ups.
 
 IO_LOC  "dip_switches_n[0]" J16;
 IO_PORT "dip_switches_n[0]" IO_TYPE=LVCMOS33 PULL_MODE=UP;
@@ -65,39 +74,59 @@ IO_PORT "dip_switches_n[2]" IO_TYPE=LVCMOS33 PULL_MODE=UP;
 IO_LOC  "dip_switches_n[3]" F15;
 IO_PORT "dip_switches_n[3]" IO_TYPE=LVCMOS33 PULL_MODE=UP;
 
-// LEDs
+// LEDs D2 / D3 / D5 / D6 (1.0a5: active low, anodes +3V3 via R31/R32/R39/R40;
+// D5/D6 moved to J3.49/51, the 1.0a3 D3/D4 pads J3.55/57 are unconnected)
 
 IO_LOC  "led[0]" D15;
 IO_PORT "led[0]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
-IO_LOC  "led[1]" D14; 
+IO_LOC  "led[1]" D14;
 IO_PORT "led[1]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC  "led[2]" R16;
+IO_PORT "led[2]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC  "led[3]" P15;
+IO_PORT "led[3]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
 
-// USB-A Host Port
-// D+/D- wired directly to BANK3 GPIO (no PHY); 15k pulldowns + ESD diodes on
-// board. DRIVE=8/SLEW=SLOW approximates the 28-44 ohm FS driver impedance —
-// no series resistors on this board spin, so keep cables short.
-//
-// Pin truth comes from the a2mega carrier schematic (sch/a2-mega.pdf p.3+p.5),
-// NOT the Sipeed dock reference: J1 D+ (pin 3) -> net USB_PHY_N -> G13
-// (BTB1-66, IOR98B), J1 D- (pin 2) -> net USB_PHY_P -> H13 (BTB1-68,
-// IOR98A). The USB_PHY_P/N net names are cross-labeled relative to D+/D- —
-// trust the connector pin numbers. The dock's dp=H13/dm=G13 is exactly
-// SWAPPED on this carrier; the swap made a full-speed device read as
-// low-speed idle and broke all enumeration.
+// WS2812B status LED D4 (new on 1.0a5), data in from J2.60. No port in
+// top.sv yet (the a2n20v2-Enhanced ws2812 status driver is the candidate).
+//IO_LOC  "ws2812_din" J14;
+//IO_PORT "ws2812_din" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
 
-// No SLEW_RATE=SLOW here: at 12 Mbps NRZI slow slew risks smearing TX edges
-// (symptom under test: device NAKs polls but never accepts SETUP). The
-// working dock reference design uses default slew.
-IO_LOC  "usb_dp" G13;
-IO_PORT "usb_dp" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+// BUS_PWR_ACTIVE (new on 1.0a5, J1.4): TLV803 + divider on BUS_5V, high
+// while the Apple II is powered. Also the gate of Q2, which passes
+// FPGA_BUS_~OE to the transceivers only while the Apple is on. Read by
+// top.sv (bus_pwr_active): gates the "machine alive" view the ESP32 and the
+// socket auto-arm use; telemetry in window reg 0x2F.
+IO_LOC  "bus_pwr_active" V19;
+IO_PORT "bus_pwr_active" IO_TYPE=LVCMOS33 PULL_MODE=NONE;   // NO pull: V19 sits on the 22K/33K divider at the TLV803 output (~3.0 V when the rail is good); a weak pull-down loads it below VIH and starves Q2 (2026-11-27 bench: reg 0x2F read 0 with the IIgs on, black screen)
 
-IO_LOC  "usb_dm" H13;
-IO_PORT "usb_dm" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+// PSRAM U10 (new on 1.0a5): APS6408L-3OBMx Xccela as shipped, HyperRAM
+// footprint. Bring-up bitstream: a2mega_psram_test.gprj
+// (hdl/psram_test/a2mega_psram_test.cst has the live copy of these lines).
+// Not a client of the full core yet.
+//IO_LOC  "hr_ck" AB15;
+//IO_PORT "hr_ck" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+//IO_LOC  "hr_cs_n" AA15;
+//IO_PORT "hr_cs_n" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8 BANK_VCCIO=3.3;
+//IO_LOC  "hr_rwds" Y16;
+//IO_PORT "hr_rwds" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=8 BANK_VCCIO=3.3;
+//IO_LOC  "hr_dq[0]" V14;
+//IO_LOC  "hr_dq[1]" V15;
+//IO_LOC  "hr_dq[2]" W15;
+//IO_LOC  "hr_dq[3]" V13;
+//IO_LOC  "hr_dq[4]" T14;
+//IO_LOC  "hr_dq[5]" AA14;
+//IO_LOC  "hr_dq[6]" U15;
+//IO_LOC  "hr_dq[7]" W14;
+
+// (USB-A host port removed on 1.0a3 — its balls G13/H13 now carry the
+// UART, see above. The historical D+/D- swap saga lives in git history.)
 
 // Apple II Bus Interface
 
 // Bus Transceiver Control Lines
 
+// 1.0a5: U21 drives Q2's source; Q2 (gate = BUS_PWR_ACTIVE) passes it to
+// FPGA_BUS_~OE only while the Apple II is powered.
 IO_LOC  "a2_bus_oe" U21;
 IO_PORT "a2_bus_oe" IO_TYPE=LVCMOS33 PULL_MODE=UP;
 
@@ -251,34 +280,37 @@ IO_PORT "a2_a[15]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
 
 // ESP32-S3 OSPI Lines
 
-IO_LOC  "esp_data[0]" E13;
+// 1.0a3 relocated the whole OSPI bus (old balls E13/E14/... now carry
+// ESP32_INT_N and the PPO bus). Map: docs/a2mega_pinmap_1_0a3.csv.
+
+IO_LOC  "esp_data[0]" A14;
 IO_PORT "esp_data[0]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
 
-IO_LOC  "esp_data[1]" E14;
+IO_LOC  "esp_data[1]" B15;
 IO_PORT "esp_data[1]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
 
-IO_LOC  "esp_data[2]" C14;
+IO_LOC  "esp_data[2]" B16;
 IO_PORT "esp_data[2]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
 
-IO_LOC  "esp_data[3]" C15;
+IO_LOC  "esp_data[3]" A15;
 IO_PORT "esp_data[3]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
 
-IO_LOC  "esp_data[4]" C13;
+IO_LOC  "esp_data[4]" A16;
 IO_PORT "esp_data[4]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
 
-IO_LOC  "esp_data[5]" B13;
+IO_LOC  "esp_data[5]" D17;
 IO_PORT "esp_data[5]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
 
-IO_LOC  "esp_data[6]" A13;
+IO_LOC  "esp_data[6]" C17;
 IO_PORT "esp_data[6]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
 
-IO_LOC  "esp_data[7]" A14;
+IO_LOC  "esp_data[7]" B17;
 IO_PORT "esp_data[7]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
 
-IO_LOC  "esp_sclk" B20;
+IO_LOC  "esp_sclk" A18;
 IO_PORT "esp_sclk" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
 
-//IO_LOC  "esp_cs" A19;
+//IO_LOC  "esp_cs" B18;
 //IO_PORT "esp_cs" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
 
 //====== DDR3 ====== 
@@ -289,8 +321,6 @@ IO_PORT "ddr_bank[1]"   IO_TYPE=SSTL15_I PULL_MODE=NONE DRIVE=12 BANK_VCCIO=1.5;
 IO_LOC  "ddr_bank[0]"   P5;
 IO_PORT "ddr_bank[0]"   IO_TYPE=SSTL15_I PULL_MODE=NONE DRIVE=12 BANK_VCCIO=1.5;
 
-IO_LOC  "ddr_addr[15]"  R1;
-IO_PORT "ddr_addr[15]"  IO_TYPE=SSTL15_I PULL_MODE=NONE DRIVE=12 BANK_VCCIO=1.5;
 IO_LOC  "ddr_addr[14]"  D1;
 IO_PORT "ddr_addr[14]"  IO_TYPE=SSTL15_I PULL_MODE=NONE DRIVE=12 BANK_VCCIO=1.5;
 IO_LOC  "ddr_addr[13]"  K1;
@@ -380,3 +410,11 @@ IO_LOC  "ddr_dqs[1]"    V9,V8;
 IO_PORT "ddr_dqs[1]"    IO_TYPE=SSTL15D_I PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
 IO_LOC  "ddr_dqs[0]"    Y3,AA3;
 IO_PORT "ddr_dqs[0]"    IO_TYPE=SSTL15D_I PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+// ---------------------------------------------------------------------
+// NOTE: do NOT add GROUP/GRP_LOC region constraints for the DP logic on
+// this device. Two attempts (with and without the CDC FIFO's BSRAMs in
+// the group) sent the GW5AT placer into pathological legalization —
+// 50 minutes and 9 HOURS of runtime respectively, both killed. clk_sym
+// timing is instead closed in RTL (registered decision pipelining in
+// video_stream_packer / sdp_engine, hdl/displayport).
+// ---------------------------------------------------------------------

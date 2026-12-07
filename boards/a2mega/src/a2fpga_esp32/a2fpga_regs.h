@@ -33,12 +33,16 @@
 // ---------------------------------------------------------------------------
 // Video control (0x10-0x15)
 // ---------------------------------------------------------------------------
-#define A2REG_VIDEO_ENABLE  0x10  // [0] 1 = show OSD text overlay (menu/console)
-#define A2REG_VIDEO_MODE    0x11
+// 0x10 is the takeover on every core. 0x11-0x15 are the forced modes of the
+// video-bank OSD (PSRAM-spine a2mega cores: the Apple II renderer shows the
+// page); their reset values are the menu's (text, 40 columns, white on dark
+// blue, SHR off) and the firmware leaves them alone. Overlay cores ignore them.
+#define A2REG_VIDEO_ENABLE  0x10  // [0] 1 = show the OSD text page (menu/console)
+#define A2REG_VIDEO_MODE    0x11  // [0] TEXT [1] MIXED [2] PAGE2 [3] HIRES [4] AN3 [5] STORE80 [6] COL80 [7] ALTCHAR
 #define A2REG_TEXT_COLOR    0x12
 #define A2REG_BG_COLOR      0x13
 #define A2REG_BORDER_COLOR  0x14
-#define A2REG_VIDEO_FLAGS   0x15
+#define A2REG_VIDEO_FLAGS   0x15  // [0] MONO [1] MONO_DHIRES [2] SHRG
 
 // ---------------------------------------------------------------------------
 // USB HID readback (0x16-0x1B) — fed by the FPGA-fabric usb_hid_host
@@ -108,6 +112,24 @@
 #define A2CARD_HDD          6
 
 // ---------------------------------------------------------------------------
+// DP link debug readback (0x3C-0x3F, read-only)
+// RATE/LANES are the DP sink/converter's OWN DPCD capability bytes, captured
+// verbatim by the gateware AUX engine's caps read at every attach — the
+// adapter census's second gate (the PD/mux layer cannot see them). Both read
+// 0x00 until a DPCD read completes, and clear on HPD-presence loss.
+// ---------------------------------------------------------------------------
+#define A2REG_DBG_DP_RATE   0x3C  // raw DPCD 0x001 MAX_LINK_RATE
+                                  //   (0x06=RBR 0x0A=HBR 0x14=HBR2 0x1E=HBR3)
+#define A2REG_DBG_DP_LANES  0x3D  // raw DPCD 0x002: [3:0] MAX_LANE_COUNT,
+                                  //   [7] enhanced-framing capable
+#define A2REG_DBG_DP_STATUS 0x3E  // {5'b0, wedge_suspect, video_live, link_est}
+#define A2REG_DBG_DP_SERDES 0x3F  // SERDES bring-up status byte
+
+#define A2DP_STAT_LINK_EST  0x01
+#define A2DP_STAT_VIDEO     0x02
+#define A2DP_STAT_WEDGE     0x04
+
+// ---------------------------------------------------------------------------
 // Disk II drive volumes (0x40-0x4F drive 0, 0x50-0x5F drive 1)
 // ---------------------------------------------------------------------------
 #define A2REG_VOL_BASE(d)   ((d) ? 0x50 : 0x40)
@@ -133,8 +155,9 @@
 // XFER memory spaces (reg 0x7F portal)
 // ---------------------------------------------------------------------------
 #define A2SPACE_TEST        0   // 64B test memory
-#define A2SPACE_OSD         1   // 2KB OSD text page, 40x24 screen codes at y*40+x
-                                // (write-only from the ESP32 side)
+#define A2SPACE_OSD         1   // 2KB OSD text page, Apple II text page 1 layout:
+                                // byte {A, aux} for Apple address $0400 + A (main byte
+                                // even, aux byte odd). Write-only from the ESP32 side
 #define A2SPACE_VRAM1       2   // unimplemented (reads return 0xFF)
 #define A2SPACE_W5100       3   // 32KB W5100 address space (0x0000-0x7FFF)
 #define A2SPACE_DISK        4   // 16KB: 2 x 8KB Disk II track windows
@@ -147,3 +170,43 @@
 #define A2DISK_TRACK_BYTES  6656u                       // GCR nibbles per track
 #define A2HDD_WINDOW(u)     ((u) ? 0x200u : 0x000u)     // 512B per unit
 #define A2HDD_BLOCK_BYTES   512u
+
+// GS socket (in-socket 65C816, 138B gateware): two-register window.
+// Write the index to A2REG_GS_SEL, then read/write A2REG_GS_DATA.
+// Index 0 = CTRL {clear, trig-mode, force-slow(diag), trig-en, trace-freeze,
+// listen, sweep, arm}; 1 = STATUS {ph2_alive, running, enabled, be_ok, /RES,
+// RDY, slot /DMA, slot /RDY}. Full map: docs/gs_socket_65816_scoping.md §8b.
+#define A2REG_GS_SEL        0x5F
+#define A2REG_GS_DATA       0x4F
+
+// STATUS (0x07) bits used by the socket auto-arm
+#define A2ST_A2_ALIVE       0x80   // slot PHI1 running (machine powered)
+#define A2ST_A2_RESET_N     0x04   // slot RESET line (1 = out of reset)
+
+// Slot power / machine-state telemetry (window reg 0x2F, a2mega 1.0a5 BUS_PWR_ACTIVE;
+// 1.0a3 reads the power bits as 1 through a pull-up on the unconnected ball)
+#define A2REG_DBG_POWER     0x2F
+#define A2PWR_BUS_PWR       0x01   // slot 5 V present (filtered) — the core's "machine powered"
+#define A2PWR_BUS_PWR_RAW   0x02   // the pin, synchronised only
+#define A2PWR_A2_ALIVE      0x04   // PHI1 running AND powered
+#define A2PWR_A2_RESET_N    0x08   // slot RESET line (1 = running)
+#define A2PWR_PRESENT       0x80   // 1 = the gateware has this register
+#define A2PWR_RSVD        0x70  // reserved, read 0; set (or 0xFF) = link junk, ignore
+#define A2PWR_VALID(v)    ((((v) & (A2PWR_PRESENT | A2PWR_RSVD)) == A2PWR_PRESENT) && (v) != 0xFF)
+// A2_RST_RELEASE (0x2E) bits: read back {hold, assert, release}
+#define A2RST_RELEASE       0x01   // storage-ready release (sticky in the FPGA)
+#define A2RST_ASSERT        0x02   // hold the Apple II in reset while set
+#define A2RST_PROBE         0x04   // while holding: probe the line every ms, stay released when it floats high
+#define A2RST_AUTOARM       0x08   // on that release, arm the GS socket in hardware (same clock)
+#define A2RST_HOLDING       0x10   // read-only: FPGA is asserting the reset
+#define A2RST_POR_DONE      0x20   // read-only: the probe saw the machine's reset released (sticky until a new assert)
+#define A2RST_ARM_EARLY     0x10   // write: with AUTOARM, arm the GS socket already while we hold (core in reset on a driven bus)
+#define A2RST_ARM_EARLY_RD  0x40   // read-back position of ARM_EARLY (bit 4 reads as HOLDING)
+// GS window regs 32-39: bring-up event log (hdl/esp32/a2_event_log.sv)
+//   32 R {full, count[6:0]}  W 0x80 = clear;  33 R/W read index;  34-37 time[31:0] (54 MHz ticks);
+//   38 event code;  39 context {hold,released,por_done,alive,listen,arm,pins_ours,running} or register value
+#define A2GS_EVT_STATUS     32
+#define A2GS_EVT_IDX        33
+#define A2GS_EVT_T0         34
+#define A2GS_EVT_CODE       38
+#define A2GS_EVT_DATA       39

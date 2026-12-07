@@ -44,10 +44,7 @@ src/cardrom/cardrom
 !/.claude/skills/
 !/.claude/settings.json
 !/.claude/hooks/
-/boards/a2p25/src/esp32/build
-/boards/a2p25/src/a2fpga_esp32/build
 /boards/a2mega/src/a2fpga_esp32/build
-/boards/a2p25/src/esp32_usb_jtag/build
 /boards/a2n20v2-Enhanced/src/a2n20_bl616/firmware/build/*
 !/boards/a2n20v2-Enhanced/src/a2n20_bl616/firmware/build/build_out/
 /boards/a2n20v2-Enhanced/src/a2n20_bl616/firmware/build/build_out/*
@@ -61,8 +58,15 @@ src/cardrom/cardrom
 *.wav
 *.mov
 
+# Gowin PnR route databases — regenerable intermediates, ~100-140 MB on
+# GW5A parts (exceeds GitHub's file limit). The .fs bitstream and reports
+# are the tracked build products.
+boards/*/impl/pnr/*.pr
+boards/a2mega/captures/
+
 # Verilator build output of the simulation benches
 sim/**/obj_dir/
+sim/**/*_run.log
 
 # Python virtualenvs and caches (e.g. the bflb-iot-tool venv used for BL616
 # flashing). Local tooling only — never part of a release.

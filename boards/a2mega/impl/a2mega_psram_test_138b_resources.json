@@ -1,0 +1,100 @@
+{
+"board": "a2mega",
+"modules": {
+"a2mega_psram_test_top": {
+"alu": 46,
+"bsram": 0,
+"dsp": 0,
+"lut": 98,
+"reg": 74,
+"rom16": 0,
+"ssram": 0
+},
+"a2mega_psram_test_top/i_bist": {
+"alu": 472,
+"bsram": 1,
+"dsp": 0,
+"lut": 1835,
+"reg": 974,
+"rom16": 0,
+"ssram": 0
+},
+"a2mega_psram_test_top/i_cmd": {
+"alu": 111,
+"bsram": 0,
+"dsp": 0,
+"lut": 3852,
+"reg": 1084,
+"rom16": 0,
+"ssram": 0
+},
+"a2mega_psram_test_top/i_ctrl": {
+"alu": 375,
+"bsram": 0,
+"dsp": 0,
+"lut": 2063,
+"reg": 1605,
+"rom16": 0,
+"ssram": 0
+},
+"a2mega_psram_test_top/i_pll": {
+"alu": 0,
+"bsram": 0,
+"dsp": 0,
+"lut": 0,
+"reg": 0,
+"rom16": 0,
+"ssram": 0
+},
+"a2mega_psram_test_top/u_phy": {
+"alu": 0,
+"bsram": 0,
+"dsp": 0,
+"lut": 3,
+"reg": 1,
+"rom16": 0,
+"ssram": 0
+},
+"a2mega_psram_test_top/u_pll": {
+"alu": 0,
+"bsram": 0,
+"dsp": 0,
+"lut": 0,
+"reg": 0,
+"rom16": 0,
+"ssram": 0
+},
+"a2mega_psram_test_top/u_pll_init": {
+"alu": 16,
+"bsram": 0,
+"dsp": 0,
+"lut": 54,
+"reg": 40,
+"rom16": 0,
+"ssram": 0
+}
+},
+"pnr_totals": {
+"BSRAM": [
+2,
+340
+],
+"CLS": [
+6138,
+69120
+],
+"Logic": [
+8949,
+138240
+],
+"PLL": [
+1,
+12
+],
+"Register": [
+3778,
+139095
+]
+},
+"project": "a2mega_psram_test_138b"
+}

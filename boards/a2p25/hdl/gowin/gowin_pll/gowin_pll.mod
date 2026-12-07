@@ -7,7 +7,7 @@
 
 -mod_name Gowin_PLL_MOD
 -file_name gowin_pll_mod
--path /Users/edanuff/GitHub/a2fpga_core/boards/a2p25/hdl/gowin/gowin_pll/
+-path boards/a2p25/hdl/gowin/gowin_pll/
 -type PLL_ADV
 -file_type vlg
 -ssc false

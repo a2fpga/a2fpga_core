@@ -1,4 +1,8 @@
-# A2N9 Card
+# A2N9 Card (deprecated)
+
+> Status (2026-10-25): **deprecated development board**, never released beyond a limited set of
+> testers; superseded by the A2N20v2. Kept buildable under `boards/deprecated/`, not rebuilt
+> against shared-HDL changes. See [boards/deprecated/README.md](../README.md).
 
 <p align="center">
   <img width="400" height="334" src="photos/a2n9.png">
