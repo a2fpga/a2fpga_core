@@ -47,6 +47,7 @@
 #include "ble_hid.h"
 #include "usbhost.h"
 #include "esp_heap_caps.h"
+#include "esp_core_dump.h"
 #include "board_pins.h"
 #include "disk.h"
 #if A2MEGA_HAS_USBC_PD
@@ -563,7 +564,7 @@ static void tn_exec_line(int fd, char *line)
     if (nt == 0)
         return;
     if (!strcmp(tok[0], "help") || !strcmp(tok[0], "?")) {
-        tn_puts(fd, "spireg <reg> [val] | screen | slotcap [clear | m2b0 q3|<n> | rec posted|any|notseen|anyns] | gs | gs set <idx> <val> | gs arm|listen|off|auto|mode <0-3>|hold <ms>|autotrig on|off|clear|freeze|run|trig|untrig | gs trace | gs events|evclear | gs type [-p <ms>] <text> | gs kbd [flush] | ble [pair|cancel|list|connect <n>|forget|radio on|off] | usb [retry on|off | probe <lba> [read]] | meminfo | fusb [reg [val]]\r\n");
+        tn_puts(fd, "spireg <reg> [val] | screen | slotcap [clear | m2b0 q3|<n> | rec posted|any|notseen|anyns] | gs | gs set <idx> <val> | gs arm|listen|off|auto|mode <0-3>|hold <ms>|autotrig on|off|clear|freeze|run|trig|untrig | gs trace | gs events|evclear | gs type [-p <ms>] <text> | gs kbd [flush] | ble [pair|cancel|list|connect <n>|forget|radio on|off] | usb [retry on|off | probe <lba> [read]] | meminfo | crash | tasks | fusb [reg [val]]\r\n");
         return;
     }
     if (!strcmp(tok[0], "fusb")) {     /* raw FUSB302B register access (bench) */
@@ -615,6 +616,49 @@ static void tn_exec_line(int fd, char *line)
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM),
                  (unsigned)heap_caps_get_total_size(MALLOC_CAP_SPIRAM));
         tn_console_line(&fd, b);
+        return;
+    }
+    if (!strcmp(tok[0], "tasks")) {
+        /* Every task's smallest free stack so far, in bytes: the measurement
+         * behind any stack-size choice (a stack overflow shows up as a panic
+         * in vTaskSwitchContext, `crash` cause 65). */
+        UBaseType_t cap = uxTaskGetNumberOfTasks() + 4;
+        TaskStatus_t *ts = (TaskStatus_t *)malloc(cap * sizeof(TaskStatus_t));
+        if (!ts) { tn_console_line(&fd, "tasks: out of memory"); return; }
+        UBaseType_t n = uxTaskGetSystemState(ts, cap, NULL);
+        char b[64];
+        for (UBaseType_t i = 0; i < n; i++) {
+            snprintf(b, sizeof(b), "  %-16s prio %2u  min free stack %5u", ts[i].pcTaskName,
+                     (unsigned)ts[i].uxCurrentPriority, (unsigned)ts[i].usStackHighWaterMark);
+            tn_console_line(&fd, b);
+        }
+        free(ts);
+        return;
+    }
+    if (!strcmp(tok[0], "crash")) {
+        /* The last panic, from the core dump the IDF keeps in flash: the
+         * only crash record readable on the bench (no serial console while
+         * USB1 is the host port). Decode the addresses with
+         * xtensa-esp32s3-elf-addr2line -pfiaC -e build/a2fpga_esp32.ino.elf */
+        esp_core_dump_summary_t *cd = (esp_core_dump_summary_t *)malloc(sizeof(*cd));
+        char b[160];
+        if (!cd || esp_core_dump_get_summary(cd) != ESP_OK) {
+            tn_console_line(&fd, "crash: no core dump stored");
+            free(cd);
+            return;
+        }
+        snprintf(b, sizeof(b), "crash: task %.16s pc %08lx cause %lu vaddr %08lx elf %.16s",
+                 cd->exc_task, (unsigned long)cd->exc_pc, (unsigned long)cd->ex_info.exc_cause,
+                 (unsigned long)cd->ex_info.exc_vaddr, (const char *)cd->app_elf_sha256);
+        tn_console_line(&fd, b);
+        int n = snprintf(b, sizeof(b), "  bt%s:", cd->exc_bt_info.corrupted ? " (corrupt)" : "");
+        for (uint32_t i = 0; i < cd->exc_bt_info.depth && i < 16 && n < (int)sizeof(b) - 10; i++)
+            n += snprintf(b + n, sizeof(b) - n, " %08lx", (unsigned long)cd->exc_bt_info.bt[i]);
+        tn_console_line(&fd, b);
+        n = snprintf(b, sizeof(b), "  a0-a7:");
+        for (int i = 0; i < 8; i++) n += snprintf(b + n, sizeof(b) - n, " %08lx", (unsigned long)cd->ex_info.exc_a[i]);
+        tn_console_line(&fd, b);
+        free(cd);
         return;
     }
     if (!fpga_link_ok()) {
@@ -1189,5 +1233,8 @@ void telnetd_init(void)
         return;                            /* already running */
     s_tee_lock = xSemaphoreCreateMutex();
     /* Same core/priority band as ftpd: below the lwIP tcpip thread. */
-    xTaskCreatePinnedToCore(telnetd_task, "telnetd", 4096, NULL, 4, NULL, 1);
+    /* 6144 since 2026-12-07: at 4096 the `usb` command (device list + channel
+     * table, then lwIP send) overflowed this stack on the a2p25 with four
+     * devices attached (`crash`: task telnetd, cause 65). */
+    xTaskCreatePinnedToCore(telnetd_task, "telnetd", 6144, NULL, 4, NULL, 1);
 }

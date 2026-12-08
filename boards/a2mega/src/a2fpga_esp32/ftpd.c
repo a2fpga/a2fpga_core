@@ -553,9 +553,12 @@ static void ftpd_thread(void *arg)
         osd_log("FTP: CLIENT CONNECTED");
         /* FTP only touches lwIP and the stick (FatFS -> USB), never ESP flash,
          * so its stacks may live in PSRAM (heap diet 11-19) */
-        if (xTaskCreatePinnedToCoreWithCaps(session_thread, "ftps", 4096, fs, 2, NULL, 1,
+        /* 8192 since 2026-12-07: at 4096 a RETR from the USB stick overflowed
+         * this stack a few seconds in (`crash`: task ftps, cause 65), on the
+         * Nov 20 firmware too. */
+        if (xTaskCreatePinnedToCoreWithCaps(session_thread, "ftps", 8192, fs, 2, NULL, 1,
                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS)
-            xTaskCreatePinnedToCore(session_thread, "ftps", 4096, fs, 2, NULL, 1);
+            xTaskCreatePinnedToCore(session_thread, "ftps", 6144, fs, 2, NULL, 1);
     }
 }
 
