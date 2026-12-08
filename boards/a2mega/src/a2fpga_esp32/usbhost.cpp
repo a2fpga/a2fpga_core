@@ -24,6 +24,7 @@
 #include "usbhost.h"
 #include "a2fpga_regs.h"
 #include "hid_map.h"
+#include "idf_usb/a2_hcd_debug.h"
 
 #if A2MEGA_HAS_OSPI_LINK
 
@@ -1020,6 +1021,31 @@ int usbhost_list(usbhost_devinfo_t *out, int max)
     return n;
 }
 
+/* Hardware host channels (8 on the ESP32-S3) and who holds each one. Control
+ * pipes share channels (idf_hcd_dwc.c), so a device's EP0 shows up here only
+ * while a control transfer is running. */
+static void usbhost_console_channels(void (*out)(void *ctx, const char *line), void *ctx)
+{
+    a2_hcd_chan_info_t ch[16];
+    a2_hcd_chan_stats_t st = {};
+    int n = a2_hcd_chan_snapshot(ch, 16, &st);
+    if (!n) return;
+    char b[96];
+    static const char *const ty[] = { "CTRL", "ISOC", "BULK", "INTR" };
+    snprintf(b, sizeof(b), "  channels: %u/%d in use (peak %u), %u pipes open, %u EP0 sharing",
+             st.allocated, n, st.max_alloc, st.pipes, st.ctrl_unbound + st.ctrl_bound);
+    out(ctx, b);
+    for (int i = 0; i < n; i++) {
+        if (!ch[i].used) continue;
+        if (ch[i].type == 3) snprintf(b, sizeof(b), "    ch%d  addr %u  ep %02X  %s  every %u", i, ch[i].dev_addr, ch[i].ep_addr, ty[3], ch[i].interval);
+        else                 snprintf(b, sizeof(b), "    ch%d  addr %u  ep %02X  %s", i, ch[i].dev_addr, ch[i].ep_addr, ty[ch[i].type & 3]);
+        out(ctx, b);
+    }
+    snprintf(b, sizeof(b), "  control transfers: %lu run, %lu queued for a channel, %lu started late; %lu pipe opens waited",
+             (unsigned long)st.binds, (unsigned long)st.waits, (unsigned long)st.kicks, (unsigned long)st.alloc_retries);
+    out(ctx, b);
+}
+
 void usbhost_console(void (*out)(void *ctx, const char *line), void *ctx)
 {
     char b[112];
@@ -1050,6 +1076,7 @@ void usbhost_console(void (*out)(void *ctx, const char *line), void *ctx)
                  devs[i].product[0] ? devs[i].product : "-", devs[i].served ? "  [in use]" : "");
         out(ctx, b);
     }
+    usbhost_console_channels(out, ctx);
 }
 
 #else  /* !A2MEGA_HAS_OSPI_LINK: dp_test builds keep the port in device mode */
