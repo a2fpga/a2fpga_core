@@ -158,7 +158,8 @@
 // USB PHY on the DP receptacle's D+/D- (IO1-IO5, IO34, IO35), a WS2812
 // (IO37) and a dedicated UART0 link to the FPGA (TXD0 -> ball G2, RXD0 <-
 // ball G1). The OPI bus, INT_N, RECONFIG_N, JTAG and the /RES drive are
-// unchanged. NOT YET RUN ON HARDWARE (pin map from the ordered netlist).
+// unchanged. Running on displayport2 cards since 2026-12-08 (the pin map
+// came from the ordered netlist).
 // The external PHY carries the OTG host only when SETTINGS -> USB HOST PORT
 // is VIDEO PORT (usbhost.cpp engage_host_mode(true)); otherwise its pins
 // stay inputs (USB_PHY_OE_N has a 10k pull-up).
