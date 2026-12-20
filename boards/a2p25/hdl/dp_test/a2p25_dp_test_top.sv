@@ -119,8 +119,13 @@ module a2p25_dp_test_top #(
     // ------------------------------------------------------------------
     // Clocks and reset
     // ------------------------------------------------------------------
-    logic clk100, clk54, pll_lock;
-    gowin_mgmt_pll i_mgmt_pll (.lock(), .clkout(clk100), .clkin(clk50_in));
+    // DisplayPort management / AUX clock: the 50 MHz oscillator itself
+    // (2026-12-10; was a 100 MHz PLL). AUX is 1 Mbit/s, so this is still
+    // 25 samples per half bit. Every absolute time in the domain scales
+    // by DP_MGMT_DIV_LOG2. The name clk100 is kept for the diff's sake.
+    localparam DP_MGMT_DIV_LOG2 = 1;
+    logic clk54, pll_lock;
+    wire  clk100 = clk50_in;
 
     Gowin_PLL i_sys_pll (
         .clkin   (clk50_in),
@@ -175,7 +180,7 @@ module a2p25_dp_test_top #(
     // AUX pad (shared with a2mega — the cell under validation)
     // ------------------------------------------------------------------
     logic auxch_in, auxch_out, auxch_tri;
-    dp_aux_pad #(.AUX_TLVDS(1)) i_aux_pad (
+    dp_aux_pad #(.AUX_TLVDS(1), .MGMT_DIV_LOG2(DP_MGMT_DIV_LOG2)) i_aux_pad (
         .clk100    (clk100),
         .dp_aux_p  (dp_aux_p),
         .dp_aux_n  (dp_aux_n),
@@ -187,9 +192,11 @@ module a2p25_dp_test_top #(
     // ------------------------------------------------------------------
     // AUX reply capture (bring-up instrument, telemetry lines P7 and PA).
     // After each AUX transmit ends (auxch_tri rises) record: the level at
-    // release, the gap to the first RX edge (G:, 10 ns ticks, 16 bit) and
-    // the next 48 edge-to-edge intervals (8 bit, saturating; 50 = one
-    // 0.5 us Manchester half-bit, 100 = full bit, ~200 = SYNC-END pulse).
+    // release, the gap to the first RX edge (G:, 16 bit) and the next 48
+    // edge-to-edge intervals (8 bit, saturating). UNITS: ticks of the
+    // management clock = 20 ns since 2026-12-10 (50 MHz): 25 = one 0.5 us
+    // Manchester half-bit, 50 = full bit, ~100 = SYNC-END pulse. (Captures
+    // from builds before that date are in 10 ns ticks: 50 / 100 / ~200.)
     // Window: 600 us without an edge ends a capture. Every transaction is
     // captured; the last complete one is kept.
     //   P7: the last complete capture, republished every ~2.7 s.
@@ -242,7 +249,7 @@ module a2p25_dp_test_top #(
         cap_rx_s  <= {cap_rx_s[1:0], auxch_in};
         cap_tri_d <= auxch_tri;
         cap_rearm <= cap_rearm + 28'd1;
-        if (cap_rearm == '0) per_due <= 1'b1;
+        if (cap_rearm[27-DP_MGMT_DIV_LOG2:0] == '0) per_due <= 1'b1;
         obs_d <= obs_now;
         f_chg <= {obs_now[63:48] != obs_d[63:48], obs_now[47:32] != obs_d[47:32],
                   obs_now[31:16] != obs_d[31:16], obs_now[15:0]  != obs_d[15:0]};
@@ -272,7 +279,7 @@ module a2p25_dp_test_top #(
                       cap_gap <= cap_t;
                       cap_t   <= '0;
                       cap_st  <= 2'd2;
-                  end else if (cap_t == 16'd60000) begin
+                  end else if (cap_t == (16'd60000 >> DP_MGMT_DIV_LOG2)) begin
                       cap_gap <= 16'hFFFF;              // no reply edge
                       cap_st  <= 2'd3;
                   end
@@ -284,7 +291,7 @@ module a2p25_dp_test_top #(
                       cap_n <= cap_n + 6'd1;
                       cap_t <= '0;
                       if (cap_n == 6'(CAP_N - 1)) cap_st <= 2'd3;
-                  end else if (cap_t == 16'd60000) begin
+                  end else if (cap_t == (16'd60000 >> DP_MGMT_DIV_LOG2)) begin
                       cap_st <= 2'd3;
                   end
               end
@@ -558,6 +565,7 @@ module a2p25_dp_test_top #(
     logic [3:0]  powerup_channel, tx_running;
 
     dp_transmitter #(
+        .MGMT_DIV_LOG2    (DP_MGMT_DIV_LOG2),
         .LANE_COUNT       (LANES),
         .LINK_RATE_MBPS   (1620),
         .RGB_LATENCY      (`DPT_RGB_LAT),

@@ -67,7 +67,8 @@ module transceiver_bank_dphy #(
     parameter [3:0] POL_INV     = 4'h0,
     parameter PROBE             = 0,
     parameter DRV_SETTLE_CYCLES = 20'd10125,   // ~100 us @ 101.25 MHz
-    parameter HS_SETTLE_CYCLES  = 20'd10125
+    parameter HS_SETTLE_CYCLES  = 20'd10125,
+    parameter FIFO_REGS         = 0         // 1: symbol FIFO storage in flops (see the FIFO)
 ) (
     input  wire        mgmt_clk,           // 100 MHz (link policy domain)
     input  wire        clk_dphy_ref,       // 54 MHz D-PHY PLL reference
@@ -241,9 +242,9 @@ module transceiver_bank_dphy #(
     // Async FIFO, 16 x 80, gray pointers
     // ------------------------------------------------------------------
     localparam AW = 4;
-    // 16 x 80 bits: registers, not BSRAM (3 blocks on the GW5A-25 otherwise;
-    // 1280 FFs is the cheaper medium on a die with no distributed RAM)
-    reg  [79:0]  mem [0:(1<<AW)-1] /* synthesis syn_ramstyle="registers" */;
+    // Storage: dphy_sym_fifo_mem below (five 16-bit block RAMs, or flops).
+    wire [79:0]  rd_pair;
+    wire         mem_we, mem_re;
     reg  [AW:0]  wp_bin = '0, wp_gray = '0;
     reg  [AW:0]  rp_bin = '0, rp_gray = '0;
     reg  [AW:0]  rp_gray_w1 = '0, rp_gray_w2 = '0;   // rp gray in write domain
@@ -272,7 +273,6 @@ module transceiver_bank_dphy #(
         rp_gray_w2 <= rp_gray_w1;
         if (w_en) begin
             if (!w_full) begin
-                mem[wp_bin[AW-1:0]] <= wr_pair;
                 wp_bin  <= wp_bin_next;
                 wp_gray <= wp_bin_next ^ (wp_bin_next >> 1);
             end else if (phy_active_sym) begin
@@ -284,7 +284,6 @@ module transceiver_bank_dphy #(
     // Read side (101.25 MHz)
     wire        sym_req;
     reg         sym_vld = 1'b0;
-    reg  [79:0] rd_pair = '0;
     reg         unf_sticky = 1'b0;
     reg         started = 1'b0;         // shim has issued its first pull
 
@@ -314,6 +313,12 @@ module transceiver_bank_dphy #(
     wire pulling = started || sym_req;
     wire rd_en   = pulling ? sym_req : (level_r > (1 << (AW - 1)));
     wire [AW:0] rp_bin_next = rp_bin + 1'b1;
+    assign mem_we = w_en && !w_full;
+    assign mem_re = rd_en && !r_empty;
+    dphy_sym_fifo_mem #(.REGS(FIFO_REGS)) u_fifo_mem (
+        .wclk(clk_sym), .we(mem_we), .waddr(wp_bin[AW-1:0]), .wdata(wr_pair),
+        .rclk(tx_clk),  .re(mem_re), .raddr(rp_bin[AW-1:0]), .rdata(rd_pair)
+    );
 
     always @(posedge tx_clk) begin
         sym_vld <= 1'b0;
@@ -322,7 +327,6 @@ module transceiver_bank_dphy #(
         else if (sym_req)
             started <= 1'b1;
         if (rd_en && !r_empty) begin
-            rd_pair <= mem[rp_bin[AW-1:0]];
             sym_vld <= pulling;
             rp_bin  <= rp_bin_next;
             rp_gray <= rp_bin_next ^ (rp_bin_next >> 1);
@@ -396,4 +400,65 @@ module transceiver_bank_dphy #(
     assign status = {dphy_drst_n, ovf_sticky, unf_sticky | gb_underflow, phy_active,
                      link_en_tx, enc_run, (tx_alive_cnt != 8'd0), 1'b0};
 
+endmodule
+
+// ---------------------------------------------------------------------------
+// Symbol FIFO storage: 16 words x 80 bits, written on wclk, read on rclk with
+// a registered output that holds while re is low (reads 0 until the first
+// read).
+//
+// REGS = 0: five SDPB block RAMs, 16 bits each. The GW5A has no distributed
+// RAM, and with Convert_SDP32_36_to_SDP16_18 on (every a2fpga project) an
+// x32/x36 semi-dual-port block is split into two; left to inference this
+// array became 3 x36 = 6 blocks. Primitives of 18 bits or less are never
+// split, and 80 bits in one cycle needs five of them whatever the depth, so
+// five is the floor. They are instantiated, not inferred, because Gowin
+// re-merges same-address arrays into one wide memory.
+// REGS = 1: 1280 flops and an 80-bit 16:1 mux (what this was until
+// 2026-12-09; the read pointer then drove 643 loads and was the recurring
+// clk_tx knife-edge).
+// ---------------------------------------------------------------------------
+module dphy_sym_fifo_mem #(
+    parameter REGS = 0
+) (
+    input  wire        wclk,
+    input  wire        we,
+    input  wire [3:0]  waddr,
+    input  wire [79:0] wdata,
+    input  wire        rclk,
+    input  wire        re,
+    input  wire [3:0]  raddr,
+    output wire [79:0] rdata
+);
+    generate if (REGS != 0) begin : g_regs
+        reg [79:0] mem [0:15] /* synthesis syn_ramstyle="registers" */;
+        reg [79:0] q = 80'd0;
+        always @(posedge wclk) if (we) mem[waddr] <= wdata;
+        always @(posedge rclk) if (re) q <= mem[raddr];
+        assign rdata = q;
+    end else begin : g_bsram
+        genvar k;
+        for (k = 0; k < 5; k = k + 1) begin : g_slice
+            wire [31:0] do_w;
+            SDPB #(
+                .READ_MODE   (1'b0),     // bypass: data out on the read clock edge
+                .BIT_WIDTH_0 (16),
+                .BIT_WIDTH_1 (16),
+                .RESET_MODE  ("SYNC"),
+                .BLK_SEL_0   (3'b000),
+                .BLK_SEL_1   (3'b000)
+            ) u_ram (
+                .CLKA(wclk), .CEA(we), .BLKSELA(3'b000),
+                // 16-bit port: AD[13:4] is the word, and on the WRITE side
+                // AD[1:0] are the two byte enables (they must be 1 to write)
+                .ADA({6'd0, waddr, 2'b00, 2'b11}),
+                .DI({16'd0, wdata[16*k +: 16]}),
+                .CLKB(rclk), .CEB(re), .BLKSELB(3'b000),
+                .ADB({6'd0, raddr, 4'b0000}),
+                .OCE(1'b1), .RESET(1'b0),
+                .DO(do_w)
+            );
+            assign rdata[16*k +: 16] = do_w[15:0];
+        end
+    end endgenerate
 endmodule

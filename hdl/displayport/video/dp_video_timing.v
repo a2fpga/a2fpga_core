@@ -57,8 +57,20 @@ module dp_video_timing #(
     reg [BIT_HEIGHT-1:0] cy_d1;
     reg                  active_d1;
     reg                  capturing;
+    // Registered terminal flags (12-10 structural-timing fix). The wide
+    // cx/cy compares used to sit in front of the counters' own reset/enable
+    // (5 logic levels); on a crowded GW5A-25 roll the placer parked two of
+    // those LUTs 43 columns from the counter and the loop missed 148.5 MHz.
+    // Each flag is the compare computed one cycle early, so the counters see
+    // one flop and behaviour is cycle-identical.
+    reg                  x_last;               // cx == H_TOTAL-1
+    reg                  y_last;               // cy == V_TOTAL-1
+    reg                  origin;               // cx == 0 && cy == 0
 
     initial begin
+        x_last     = 1'b0;
+        y_last     = 1'b0;
+        origin     = 1'b1;
         cx         = 0;
         cy         = 0;
         cx_d       = 0;
@@ -73,18 +85,24 @@ module dp_video_timing #(
         if (reset) begin
             cx        <= 0;
             cy        <= 0;
+            x_last    <= 1'b0;
+            y_last    <= 1'b0;
+            origin    <= 1'b1;
             active_d  <= 1'b0;
             capturing <= 1'b0;
         end else begin
             // ----------------------------------------------------------
             // Coordinate counters
             // ----------------------------------------------------------
-            if (cx == H_TOTAL-1) begin
+            if (x_last) begin
                 cx <= 0;
-                cy <= (cy == V_TOTAL-1) ? {BIT_HEIGHT{1'b0}} : cy + 1'b1;
+                cy <= y_last ? {BIT_HEIGHT{1'b0}} : cy + 1'b1;
+                y_last <= !y_last && (cy == V_TOTAL-2);
             end else begin
                 cx <= cx + 1'b1;
             end
+            x_last <= !x_last && (cx == H_TOTAL-2);
+            origin <= x_last && y_last;
 
             // rgb arriving now corresponds to the coordinates emitted
             // RGB_LATENCY cycles ago: cx_d/cy_d/active_d always describe
@@ -106,7 +124,7 @@ module dp_video_timing #(
             // Arm/launch capture only at a frame boundary so the FIFO
             // stream always begins with pixel (0,0)
             // ----------------------------------------------------------
-            if (capture_arm && !capturing && cx == 0 && cy == 0)
+            if (capture_arm && !capturing && origin)
                 capturing <= 1'b1;
         end
     end

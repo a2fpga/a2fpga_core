@@ -90,7 +90,7 @@ static bool path_mounted(const char *rel)
         if (di.mounted && di.name[0] && !strcasecmp(di.name, rel))
             return true;
     }
-    for (int u = 0; u < 2; u++) {
+    for (int u = 0; u < disk_hdd_units(); u++) {
         disk_get_hdd_info(u, &di);
         if (di.mounted && di.name[0] && !strcasecmp(di.name, rel))
             return true;

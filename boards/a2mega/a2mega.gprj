@@ -5,6 +5,7 @@
     <Version>5</Version>
     <Device name="GW5AT-60B" pn="GW5AT-LV60PG484AC1/I0">gw5at60b-002</Device>
     <FileList>
+        <File path="hdl/a2mega_60b_defines.v" type="file.verilog" enable="1"/>
         <File path="hdl/dp_test/dp_test_die_pkg_60b.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/displayport/gowin/csr_replay_rom_lut_60b.v" type="file.verilog" enable="1"/>
         <File path="../../hdl/displayport/gowin/csr_replay_rom_60b.hex" type="file.other" enable="1"/>
@@ -29,6 +30,12 @@
         <File path="hdl/gowin/60B/gowin_pll/pll_usb.v" type="file.verilog" enable="1"/>
         <File path="hdl/memory/apple_memory.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/support/iir_filter_gw5a.v" type="file.verilog" enable="1"/>
+        <File path="hdl/esp32/osd_text_bank_mux.sv" type="file.verilog" enable="1"/>
+        <File path="../a2p25/hdl/psram_test/hr_clk_pll.v" type="file.verilog" enable="1"/>
+        <File path="../../hdl/hyperram/hyperram_phy_gw5a.sv" type="file.verilog" enable="1"/>
+        <File path="../../hdl/hyperram/hyperram_ctrl.sv" type="file.verilog" enable="1"/>
+        <File path="../../hdl/hyperram/hyperram_ports.sv" type="file.verilog" enable="1"/>
+        <File path="../../hdl/hyperram/hyperram_ports_if.sv" type="file.verilog" enable="1"/>
         <File path="hdl/top.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/displayport/audio/audio_sample_buffer.v" type="file.verilog" enable="1"/>
         <File path="../../hdl/displayport/audio/audio_sample_cdc.sv" type="file.verilog" enable="1"/>
@@ -102,6 +109,7 @@
         <File path="../../hdl/support/uart_rx.v" type="file.verilog" enable="1"/>
         <File path="../../hdl/support/uart_tx.v" type="file.verilog" enable="1"/>
         <File path="../../hdl/uthernet2/uthernet2.sv" type="file.verilog" enable="1"/>
+        <File path="../../hdl/uthernet2/uthernet2_buf_psram.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/video/apple_video.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/video/apple_video_gen.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/video/direct_display.sv" type="file.verilog" enable="1"/>
@@ -123,6 +131,7 @@
         <File path="../../hdl/f18a/f18a_sprites.vhd" type="file.vhdl" enable="1"/>
         <File path="../../hdl/f18a/f18a_tile_linebuf_bsram.vhd" type="file.vhdl" enable="1"/>
         <File path="../../hdl/f18a/f18a_tiles.vhd" type="file.vhdl" enable="1"/>
+        <File path="../../hdl/f18a/f18a_mul8x8_gw5a.v" type="file.verilog" enable="1"/>
         <File path="../../hdl/f18a/f18a_version.vhd" type="file.vhdl" enable="1"/>
         <File path="../../hdl/f18a/f18a_vram.vhd" type="file.vhdl" enable="1"/>
         <File path="../../hdl/ssc/ssc_rom.vhd" type="file.vhdl" enable="1"/>
@@ -131,6 +140,7 @@
         <File path="hdl/a2mega.sdc" type="file.sdc" enable="1"/>
         <File path="../../hdl/disk/diskii.hex" type="file.other" enable="1"/>
         <File path="../../hdl/disk/hdd_rom.hex" type="file.other" enable="1"/>
+        <File path="../../hdl/disk/hdd_sp_rom.hex" type="file.other" enable="1"/>
         <File path="../../hdl/slots/slots.hex" type="file.other" enable="1"/>
         <File path="../../hdl/video/video.hex" type="file.other" enable="1"/>
         <File path="../../hdl/displayport/video/video_sched_1080p_2l.hex" type="file.other" enable="1"/>

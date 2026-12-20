@@ -27,7 +27,7 @@ fi
 awk '/^module GSR /{p=1} p{print; if(/^endmodule/) exit}' "$GOWIN_SIMLIB" > obj_dir/gw5a_prims.v
 awk '/^module MULT12X12 /{p=1} p{print; if(/^endmodule/) exit}' "$GOWIN_SIMLIB" >> obj_dir/gw5a_prims.v
 grep -q "^module MULT12X12" obj_dir/gw5a_prims.v || { echo "MULT12X12 not found in $GOWIN_SIMLIB" >&2; exit 1; }
-verilator --binary --timing -Wno-WIDTHTRUNC -Wno-WIDTHEXPAND -Wno-UNSIGNED -Wno-REALCVT -Wno-TIMESCALEMOD --timescale 1ns/1ps -Wno-fatal -j 4 \
+verilator ${VERILATOR_DEFS:-} --binary --timing -Wno-WIDTHTRUNC -Wno-WIDTHEXPAND -Wno-UNSIGNED -Wno-REALCVT -Wno-TIMESCALEMOD --timescale 1ns/1ps -Wno-fatal -j 4 \
     --top-module tb_audio_out_gw5a -o tb_audio_out_gw5a \
     obj_dir/gw5a_prims.v \
     ../../hdl/support/iir_filter_gw5a.v ../../hdl/sound/audio_out.v \

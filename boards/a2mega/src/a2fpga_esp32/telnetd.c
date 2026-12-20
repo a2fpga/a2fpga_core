@@ -47,6 +47,7 @@
 #include "ble_hid.h"
 #include "usbhost.h"
 #include "esp_heap_caps.h"
+#include "esp_system.h"
 #include "esp_core_dump.h"
 #include "board_pins.h"
 #include "disk.h"
@@ -564,7 +565,7 @@ static void tn_exec_line(int fd, char *line)
     if (nt == 0)
         return;
     if (!strcmp(tok[0], "help") || !strcmp(tok[0], "?")) {
-        tn_puts(fd, "spireg <reg> [val] | screen | slotcap [clear | m2b0 q3|<n> | rec posted|any|notseen|anyns] | gs | gs set <idx> <val> | gs arm|listen|off|auto|mode <0-3>|hold <ms>|autotrig on|off|clear|freeze|run|trig|untrig | gs trace | gs events|evclear | gs type [-p <ms>] <text> | gs kbd [flush] | ble [pair|cancel|list|connect <n>|forget|radio on|off] | usb [retry on|off | probe <lba> [read]] | meminfo | crash | tasks | fusb [reg [val]]\r\n");
+        tn_puts(fd, "spireg <reg> [val] | screen | slotcap [clear | m2b0 q3|<n> | rec posted|any|notseen|anyns] | gs | gs set <idx> <val> | gs arm|listen|off|auto|mode <0-3>|hold <ms>|autotrig on|off|clear|freeze|run|trig|untrig | gs trace | gs events|evclear | gs type [-p <ms>] <text> | gs kbd [flush] | ble [pair|cancel|list|connect <n>|forget|radio on|off] | usb [retry on|off | port auto|usb1|video | probe <lba> [read]] | restart | hdd [trace] | meminfo | crash | tasks | fusb [reg [val]]\r\n");
         return;
     }
     if (!strcmp(tok[0], "fusb")) {     /* raw FUSB302B register access (bench) */
@@ -600,7 +601,40 @@ static void tn_exec_line(int fd, char *line)
             bool all = !strcmp(tok[2], "on") || !strcmp(tok[2], "all");
             tn_console_line(&fd, usbhost_set_hub_retry(all) ? "usb: hub port retry setting saved" : "usb: setting changed, NVS save FAILED");
         }
+        if (nt >= 3 && !strcmp(tok[1], "port")) {
+            int m = !strcmp(tok[2], "auto") ? 0 : !strcmp(tok[2], "usb1") ? 1 : !strcmp(tok[2], "video") ? 2 : -1;
+            tn_console_line(&fd, m < 0 ? "usb port auto|usb1|video" :
+                            usbhost_set_port((uint8_t)m) ? "usb: host port saved, applies at the next boot"
+                                                          : "usb: not available on this board, or NVS save FAILED");
+        }
         usbhost_console(tn_console_line, &fd);
+        return;
+    }
+    if (!strcmp(tok[0], "restart")) {  /* reboot the ESP32, as the USB CLI's `restart` */
+        tn_console_line(&fd, "restarting the ESP32 (this session closes; reconnect in ~10 s)");
+        vTaskDelay(pdMS_TO_TICKS(200));
+        disk_release_storage();           /* close images, detach the stick's FAT */
+        vTaskDelay(pdMS_TO_TICKS(100));
+        esp_restart();
+    }
+    if (!strcmp(tok[0], "hdd")) {      /* per-unit HDD state and request counts */
+        char b[160];
+        if (nt >= 2 && !strcmp(tok[1], "trace")) {   /* last 512 requests */
+            for (uint32_t i = 0; disk_hdd_trace_line(i, b, sizeof(b)); i++) {
+                tn_console_line(&fd, b);
+                if ((i & 15) == 15)
+                    vTaskDelay(pdMS_TO_TICKS(10));
+            }
+            snprintf(b, sizeof(b), "total %lu", (unsigned long)disk_hdd_trace_count());
+            tn_console_line(&fd, b);
+            return;
+        }
+        for (int u = 0; u < 4; u++) {
+            disk_hdd_stats_line(u, b, sizeof(b));
+            tn_console_line(&fd, b);
+        }
+        snprintf(b, sizeof(b), "answered too late: %lu", (unsigned long)disk_hdd_late_count());
+        tn_console_line(&fd, b);
         return;
     }
     if (!strcmp(tok[0], "meminfo")) {
@@ -1072,6 +1106,9 @@ static void session(int fd)
                 fpga_jtag_init_pins();
                 fpga_jtag_reload();
                 fpga_jtag_release_pins();
+                /* the old fabric is gone by now; the remount itself waits
+                 * for the new one to answer (fpga_link_wait_ready) */
+                vTaskDelay(pdMS_TO_TICKS(100));
                 disk_request_remount();  /* re-register the disks in the new fabric */
                 continue;
             }

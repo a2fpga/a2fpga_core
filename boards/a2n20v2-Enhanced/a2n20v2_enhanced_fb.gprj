@@ -25,6 +25,7 @@
         <File path="../../hdl/f18a/f18a_sprites.vhd" type="file.vhdl" enable="1"/>
         <File path="../../hdl/f18a/f18a_tile_linebuf_ssram.vhd" type="file.vhdl" enable="1"/>
         <File path="../../hdl/f18a/f18a_tiles.vhd" type="file.vhdl" enable="1"/>
+        <File path="../../hdl/f18a/f18a_mul8x8.v" type="file.verilog" enable="1"/>
         <File path="../../hdl/f18a/f18a_version.vhd" type="file.vhdl" enable="1"/>
         <File path="../../hdl/f18a/f18a_vga_cont_fb.vhd" type="file.vhdl" enable="1"/>
         <File path="../../hdl/f18a/f18a_vram.vhd" type="file.vhdl" enable="1"/>
@@ -62,6 +63,7 @@
         <File path="../../hdl/ssc/super_serial_card.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/supersprite/supersprite.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/uthernet2/uthernet2.sv" type="file.verilog" enable="1"/>
+        <File path="../../hdl/uthernet2/uthernet2_buf_psram.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/support/cdc.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/support/cdc_denoise.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/support/cdc_fifo.sv" type="file.verilog" enable="1"/>
@@ -93,6 +95,7 @@
         <File path="../../hdl/video/framebuffer_writer.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/video/videx_gen.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/videx/videx_card.sv" type="file.verilog" enable="1"/>
+        <File path="../../hdl/videx/videx_vram_psram.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/videx/videx_rom.hex" type="file.other" enable="1"/>
         <File path="../../hdl/videx/videx_charrom.hex" type="file.other" enable="1"/>
         <File path="../../hdl/video/sdram_framebuffer.sv" type="file.verilog" enable="1"/>

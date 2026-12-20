@@ -33,12 +33,14 @@ package dp_test_die_pkg;
     localparam logic [23:0] AFE_LANE_BASE0    = 24'h808500;  // ML0 -> die lane 3
     localparam logic [23:0] AFE_LANE_BASE1    = 24'h808400;  // ML1 -> die lane 2
 
-    // FULL-CORE FEATURE SET (ed, 08-30): the 60K die is capacity-bound
-    // (CLS 92%, BSRAM 92% with everything on — timing closure was a
-    // per-draw lottery). Supersprite/Mockingboard/SuperSerial are OFF on
-    // the 60K full core to buy placement freedom; the 138K carries the
-    // full feature set (CLS 46%).
-    localparam bit FEATURE_SUPERSPRITE  = 1'b0;
-    localparam bit FEATURE_MOCKINGBOARD = 1'b0;
+    // FULL-CORE FEATURE SET. 08-30 (DDR3 core): the 60K die was
+    // capacity-bound (CLS 92%, BSRAM 92% with everything on), so
+    // Supersprite/Mockingboard/SuperSerial went off. 2026-12-11: the core
+    // moved to the PSRAM spine (a2mega_60b_defines.v), which takes the DDR3
+    // PHY and its memories out (56% CLS, 61 of 118 BSRAM with the a2p25 GS
+    // feature set), so Mockingboard and Supersprite are back on.
+    // SuperSerial stays off.
+    localparam bit FEATURE_SUPERSPRITE  = 1'b1;
+    localparam bit FEATURE_MOCKINGBOARD = 1'b1;
     localparam bit FEATURE_SUPERSERIAL  = 1'b0;
 endpackage

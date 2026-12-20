@@ -707,7 +707,8 @@ module top #(
         .ram_hdd_if(mem_ports[HDD_MEM_PORT]),
 `endif
         .volumes(hdd_volumes),
-        .storage_settled_i(storage_settled_w)
+        .storage_settled_i(storage_settled_w),
+        .smartport_en_i(1'b0)
     );
 
     // Bus event FIFO

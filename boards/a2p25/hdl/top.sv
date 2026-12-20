@@ -39,6 +39,7 @@ module top #(
     // integration plan). The slot ID stays reserved.
     parameter bit SUPERSPRITE_ENABLE = `A2_FEATURE_SUPERSPRITE,
     parameter bit [7:0] SUPERSPRITE_ID = 1,
+    parameter bit SUPERSPRITE_FORCE_VDP_OVERLAY = 0,
 
     // Mockingboard off for the first fit on the GW5A-25: with it the core was
     // 20.3k/23k logic, 97% CLS, and placement failed (integration plan §3).
@@ -57,12 +58,22 @@ module top #(
     // 56 BSRAM blocks and the first fit check came out at 67 (integration plan §3).
     parameter bit UTHERNET2_ENABLE = `A2_FEATURE_UTHERNET2,
     parameter bit [7:0] UTHERNET2_ID = 5,
+    // Uthernet II packet buffers in the HyperRAM (1) or in 8 block RAMs (0)
+    parameter bit UTHERNET2_BUF_PSRAM = `A2_FEATURE_U2_BUF_PSRAM,
 
     parameter bit HDD_ENABLE = `A2_FEATURE_HDD,
     parameter bit [7:0] HDD_ID = 6,
 
     parameter bit ENSONIQ_ENABLE = `A2_FEATURE_ENSONIQ,
     parameter bit ENSONIQ_MONO_MIX = 0, // If true, mono mix is used instead of stereo
+    // IIgs Super Hi-Res (vgc_gen + its framebuffer writer). Off in the II variant.
+    parameter bit SHR_ENABLE = `A2_FEATURE_SHR,
+    // Videx VideoTerm 80-column card (slot 3 of an Apple ][+, enforced in
+    // videx_card). II variant only.
+    parameter bit VIDEX_ENABLE = `A2_FEATURE_VIDEX,
+    parameter bit [7:0] VIDEX_ID = 7,
+    // Videx VRAM in the HyperRAM (1) or in block RAM (0)
+    parameter bit VIDEX_VRAM_PSRAM = `A2_FEATURE_VIDEX_PSRAM,
 
     parameter int GS = 0,                       // IIgs mode is autodetected (apple_bus); forcing it did not change SHR/DOC (10-11)
     parameter int ENABLE_FILTER = 1,            // audio_out IIR low-pass + DC blocker on clk_logic ahead of the CDC
@@ -212,6 +223,10 @@ module top #(
 
     wire system_reset_n_w = device_reset_n_w & a2_reset_n;
 
+    // Video reset (see the Video section): the video chain keeps running
+    // while the card itself holds /RESET, so the menu can be drawn.
+    wire video_reset_n_w;
+
     // Interface to Apple II
 
     // Buffer/level shifters are held in tri-state
@@ -347,6 +362,19 @@ module top #(
     wire video_rd_w;
     wire [31:0] video_data_w;
     wire video_ready_w;
+    // The ESP32's menu/console text is the a2fpga video-bank OSD, as on the
+    // Enhanced and the a2mega: the ESP32's video_control_if drives the one
+    // shared renderer (forced text mode, video bank 1), and the renderer's
+    // bank-1 fetches are answered from the OSD text page RAM in the ESP32
+    // connector (Apple II text page 1 layout) by osd_text_bank_mux. There is
+    // no second text renderer; SHR, Videx and the SuperSprite mix step aside
+    // while it is up.
+    // apple_memory's side of osd_text_bank_mux (bank 0 only)
+    wire        shadow_video_rd_w;
+    wire [31:0] shadow_video_data_w;
+    wire        shadow_video_ready_w;
+    wire [10:0] osd_vram_addr_w;
+    wire [7:0]  osd_vram_data_w;
 
     // Diagnostic: capture first shadow memory read response
     reg [31:0] shadow_read_capture_r;
@@ -423,30 +451,48 @@ module top #(
     // (doc_fetch_cache) has since cut DOC traffic 10-16x, so the VGC loses at
     // most one single-word read (~300 ns) per DOC miss, not the 2026-10-14
     // uncached stream that starved it. Verify: VGC STALE 0 on Marble Madness.
-    localparam DOC_MEM_PORT      = 0;
-    localparam SHADOW_READ_PORT  = 1;
-    localparam SHADOW_WRITE_PORT = 2;
-    localparam GLU_MEM_PORT      = 3;
-    localparam FB_WRITE_PORT   = 4;
-    localparam FB_READ_PORT    = 5;
+    // Ports that a variant does not build are not in the arbiter (each is a
+    // request queue in flops plus its share of the muxes) and the rest close
+    // ranks in the same order: without the Ensoniq (II variant) the DOC and
+    // GLU ports go; with the Videx its VRAM port sits just under the DOC's
+    // place, above the shadow ports (a handful of words per scanline, and the
+    // CPU's VRAM read-back has to land inside one bus cycle).
+    localparam int HAS_ENS         = ENSONIQ_ENABLE ? 1 : 0;
+    localparam int HAS_VIDEX       = (VIDEX_ENABLE && VIDEX_VRAM_PSRAM) ? 1 : 0;   // a port only when its VRAM is in the HyperRAM
+    // The Uthernet II buffer port (UTHERNET2_BUF_PSRAM) comes next: its host
+    // side streams a frame at the MCU link's byte rate from words fetched
+    // ahead, which tolerates one foreign transaction but not a queue of them.
+    localparam int HAS_U2X         = (UTHERNET2_ENABLE && UTHERNET2_BUF_PSRAM) ? 1 : 0;
+    localparam int MEM_PORTS_HEAD  = HAS_ENS + HAS_VIDEX + HAS_U2X;
+    localparam DOC_MEM_PORT      = 0;                               // ENSONIQ_ENABLE only
+    localparam VIDEX_MEM_PORT    = HAS_ENS;                         // VIDEX_VRAM_PSRAM only
+    localparam U2_MEM_PORT       = HAS_ENS + HAS_VIDEX;             // UTHERNET2_BUF_PSRAM only
+    localparam SHADOW_READ_PORT  = MEM_PORTS_HEAD;
+    localparam SHADOW_WRITE_PORT = MEM_PORTS_HEAD + 1;
+    localparam GLU_MEM_PORT      = MEM_PORTS_HEAD + 2;              // ENSONIQ_ENABLE only
+    localparam FB_WRITE_PORT     = MEM_PORTS_HEAD + 2 + HAS_ENS;
+    localparam FB_READ_PORT      = MEM_PORTS_HEAD + 3 + HAS_ENS;
     // The ESP32 memory-peek reader gets a 7th port only when the profile
     // asks for it (A2_INSTR_MEM_PEEK): each port is a 2-slot x 155-bit
     // request queue in flops plus its share of the 7:1 muxes.
     localparam MEM_PEEK          = `A2_INSTR_MEM_PEEK;
-    localparam DBG_MEM_PORT      = 6;
-    localparam NUM_DDR3_PORTS    = 6 + MEM_PEEK;   // (name kept from the a2mega: the port roles are identical)
+    localparam CORE_MEM_PORTS    = MEM_PORTS_HEAD + 4 + HAS_ENS;
+    localparam DBG_MEM_PORT      = CORE_MEM_PORTS;
+    localparam NUM_DDR3_PORTS    = CORE_MEM_PORTS + MEM_PEEK;   // (name kept from the a2mega: the port roles are identical)
 
     // DDR3 memory map — word address offsets (32-bit word addressing)
     // Applied per-port inside ddr3_ports via PORT_BASE_ADDR parameter.
     localparam [20:0] FB_WORD_BASE      = 21'h000000;  // 0MB (double-buffered: buf0 0x000000-0x025800, buf1 0x025800-0x04B000)
     localparam [20:0] SHADOW_WORD_BASE  = 21'h050000;  // 1.25MB — after double-buffered FB (was 0x040000)
     localparam [20:0] ENSONIQ_WORD_BASE = 21'h080000;  // 2MB (28'h0200000 >> 2)
+    localparam [20:0] VIDEX_WORD_BASE   = 21'h090000;  // 2.25MB: Videx 2 KB VRAM (512 words)
+    localparam [20:0] U2_WORD_BASE      = 21'h0A0000;  // 2.5MB: Uthernet II TX/RX buffers, 16 KB (4096 words)
 
     mem_port_if #(.PORT_ADDR_WIDTH(21), .DATA_WIDTH(32), .DQM_WIDTH(4), .PORT_OUTPUT_WIDTH(32))
         hr_mem_ports[0:NUM_DDR3_PORTS-1]();
 
     apple_memory #(
-        .VGC_MEMORY(1)
+        .VGC_MEMORY(SHR_ENABLE)
     ) apple_memory (
         .a2bus_if(a2bus_if),
         .a2mem_if(a2mem_if),
@@ -455,10 +501,14 @@ module top #(
         .video_mem_if(hr_mem_ports[SHADOW_READ_PORT]),
 
         .video_address_i(video_address_w),
-        .video_bank_i(video_bank_w),
-        .video_rd_i(video_rd_w),
-        .video_data_o(video_data_w),
-        .video_ready_o(video_ready_w),
+        .video_bank_i(1'b0),
+        .video_rd_i(shadow_video_rd_w),
+        .video_data_o(shadow_video_data_w),
+        .video_ready_o(shadow_video_ready_w),
+        // The read side's reset: the video reset, so the video chain runs
+        // while the card holds /RESET. Left unconnected it synthesizes to
+        // 0 and the read side never leaves reset (2026-12-08).
+        .video_reset_n_i(video_reset_n_w),
 
         .vgc_active_i(vgc_active_w),
         .vgc_address_i(vgc_address_w),
@@ -492,22 +542,56 @@ module top #(
 
     // Video
 
+    // Driven by the ESP32 connector (menu: forced text mode, video bank 1)
     video_control_if video_control_if();
-    assign video_control_if.enable = 1'b0;
-    assign video_control_if.TEXT_MODE = 1'b0;
-    assign video_control_if.MIXED_MODE = 1'b0;
-    assign video_control_if.PAGE2 = 1'b0;
-    assign video_control_if.HIRES_MODE = 1'b0;
-    assign video_control_if.AN3 = 1'b0;
-    assign video_control_if.STORE80 = 1'b0;
-    assign video_control_if.COL80 = 1'b0;
-    assign video_control_if.ALTCHAR = 1'b0;
-    assign video_control_if.TEXT_COLOR = 4'b0;
-    assign video_control_if.BACKGROUND_COLOR = 4'b0;
-    assign video_control_if.BORDER_COLOR = 4'b0;
-    assign video_control_if.MONOCHROME_MODE = 1'b0;
-    assign video_control_if.MONOCHROME_DHIRES_MODE = 1'b0;
-    assign video_control_if.SHRG_MODE = 1'b0;
+
+    // Video bank 1 = the OSD text page RAM (in esp32_ospi_connector, read
+    // port on clk_logic); bank 0 = the shadow memory
+    osd_text_bank_mux u_osd_text_bank (
+        .clk         (clk_logic_w),
+        .rst_n       (device_reset_n_w),
+        .gen_addr_i  (video_address_w),
+        .gen_bank_i  (video_bank_w),
+        .gen_rd_i    (video_rd_w),
+        .gen_data_o  (video_data_w),
+        .gen_ready_o (video_ready_w),
+        .mem_rd_o    (shadow_video_rd_w),
+        .mem_data_i  (shadow_video_data_w),
+        .mem_ready_i (shadow_video_ready_w),
+        .vram_addr_o (osd_vram_addr_w),
+        .vram_data_i (osd_vram_data_w)
+    );
+
+    // Video reset, as on the a2mega. The scan timer, the generators, their
+    // framebuffer writers and apple_memory's read side run on this, not on
+    // system_reset_n: they stop for a reset of the Apple II, but keep
+    // running while the card itself holds /RESET (a2bus_control_if.reset_hold:
+    // the ESP32's storage bring-up at every power-up), or the menu, which
+    // apple_video_gen draws, could not appear before the release.
+    // A machine reset counts once /RESET has been low, with the card not
+    // holding it and the menu not on screen, for EXT_RST_FILTER. With the
+    // menu up the renderer draws only the OSD page, so a machine reset
+    // under it needs no restart.
+    localparam integer EXT_RST_FILTER = CLOCK_SPEED_HZ / 10_000;   // 100 us
+    localparam integer EXT_RST_CW     = $clog2(EXT_RST_FILTER + 1);
+    reg [1:0]            vrst_a2_s;
+    reg [EXT_RST_CW-1:0] vrst_cnt_r;
+    reg                  video_reset_n_r;
+    always @(posedge clk_logic_w or negedge device_reset_n_w) begin
+        if (!device_reset_n_w) begin
+            vrst_a2_s       <= 2'b00;
+            vrst_cnt_r      <= '0;
+            video_reset_n_r <= 1'b0;
+        end else begin
+            vrst_a2_s <= {vrst_a2_s[0], a2_reset_n};
+            if (vrst_a2_s[1] || a2bus_control_if.reset_hold || video_control_if.enable)
+                vrst_cnt_r <= '0;
+            else if (vrst_cnt_r != EXT_RST_CW'(EXT_RST_FILTER))
+                vrst_cnt_r <= vrst_cnt_r + 1'b1;
+            video_reset_n_r <= (vrst_cnt_r != EXT_RST_CW'(EXT_RST_FILTER));
+        end
+    end
+    assign video_reset_n_w = video_reset_n_r;
 
     wire [8:0] scanline_w;
     wire hsync_w;
@@ -554,7 +638,7 @@ module top #(
         .PIXEL_START_TICK(10)
     ) apple_video_gen (
         .clk_i(clk_logic_w),
-        .reset_n_i(system_reset_n_w),
+        .reset_n_i(video_reset_n_w),
 
         .a2mem_if(a2mem_if),
         .video_control_if(video_control_if),
@@ -573,7 +657,7 @@ module top #(
         .GAP_CYCLES(4)
     ) apple_fb_writer (
         .clk_i(clk_logic_w),
-        .reset_n_i(system_reset_n_w),
+        .reset_n_i(video_reset_n_w),
 
         .pixel_stream(apple_ps),
 
@@ -590,70 +674,227 @@ module top #(
         .apple_b_o(apple_fb_b_w),
         .apple_active_o(apple_fb_active_w),
 
-        .ssp_r_i(rgb_r_w),
-        .ssp_g_i(rgb_g_w),
-        .ssp_b_i(rgb_b_w),
+        // the SuperSprite mix, except under the ESP32 menu (Apple plane only)
+        .ssp_r_i(video_control_if.enable ? apple_fb_r_w : rgb_r_w),
+        .ssp_g_i(video_control_if.enable ? apple_fb_g_w : rgb_g_w),
+        .ssp_b_i(video_control_if.enable ? apple_fb_b_w : rgb_b_w),
         .ssp_active_i(1'b1)
     );
 
-    // --- VGC generator ---
-    pixel_stream_if vgc_ps();
+    // --- VGC generator (IIgs Super Hi-Res; not built in the II variant) ---
+    generate if (SHR_ENABLE) begin : g_vgc
+        pixel_stream_if vgc_ps();
 
-    vgc_gen vgc_gen (
-        .clk_i(clk_logic_w),
-        .reset_n_i(system_reset_n_w),
+        vgc_gen vgc_gen (
+            .clk_i(clk_logic_w),
+            .reset_n_i(video_reset_n_w),
 
-        .a2mem_if(a2mem_if),
-        .video_control_if(video_control_if),
+            .a2mem_if(a2mem_if),
+            .video_control_if(video_control_if),
 
-        .pixel_stream(vgc_ps),
+            .pixel_stream(vgc_ps),
 
-        .vgc_active_o(vgc_active_w),
-        .vgc_address_o(vgc_address_w),
-        .vgc_rd_o(vgc_rd_w),
-        .vgc_data_i(vgc_data_w),
-        .vgc_ready_i(vgc_ready_w),
+            .vgc_active_o(vgc_active_w),
+            .vgc_address_o(vgc_address_w),
+            .vgc_rd_o(vgc_rd_w),
+            .vgc_data_i(vgc_data_w),
+            .vgc_ready_i(vgc_ready_w),
 
-        .dbg_missed_hsync_o(vgc_dbg_missed_hsync_w),
-        .dbg_starved_o(vgc_dbg_starved_w)
-    );
+            .dbg_missed_hsync_o(vgc_dbg_missed_hsync_w),
+            .dbg_starved_o(vgc_dbg_starved_w)
+        );
 
-    framebuffer_writer #(
-        .GAP_CYCLES(2)
-    ) vgc_fb_writer (
-        .clk_i(clk_logic_w),
-        .reset_n_i(system_reset_n_w),
+        framebuffer_writer #(
+            .GAP_CYCLES(2)
+        ) vgc_fb_writer (
+            .clk_i(clk_logic_w),
+            .reset_n_i(video_reset_n_w),
 
-        .pixel_stream(vgc_ps),
+            .pixel_stream(vgc_ps),
 
-        .scanline_i(scanline_w),
-        .hsync_i(hsync_w),
-        .vsync_i(vsync_w),
+            .scanline_i(scanline_w),
+            .hsync_i(hsync_w),
+            .vsync_i(vsync_w),
 
-        .fb_we_o(vgc_fb_we_w),
-        .fb_data_o(vgc_fb_data_w),
-        .fb_vsync_o(vgc_fb_vsync_w),
+            .fb_we_o(vgc_fb_we_w),
+            .fb_data_o(vgc_fb_data_w),
+            .fb_vsync_o(vgc_fb_vsync_w),
 
-        .apple_r_o(),
-        .apple_g_o(),
-        .apple_b_o(),
-        .apple_active_o(),
-        .ssp_r_i(8'd0),
-        .ssp_g_i(8'd0),
-        .ssp_b_i(8'd0),
-        .ssp_active_i(1'b0)
-    );
+            .apple_r_o(),
+            .apple_g_o(),
+            .apple_b_o(),
+            .apple_active_o(),
+            .ssp_r_i(8'd0),
+            .ssp_g_i(8'd0),
+            .ssp_b_i(8'd0),
+            .ssp_active_i(1'b0)
+        );
+    end else begin : g_no_vgc
+        assign vgc_active_w   = 1'b0;
+        assign vgc_address_w  = 13'd0;
+        assign vgc_rd_w       = 1'b0;
+        assign vgc_fb_we_w    = 1'b0;
+        assign vgc_fb_data_w  = 18'd0;
+        assign vgc_fb_vsync_w = 1'b0;
+        assign vgc_dbg_missed_hsync_w = 8'd0;
+        assign vgc_dbg_starved_w      = 8'd0;
+    end endgenerate
+
+    // --- Videx VideoTerm 80-column (slot 3, Apple ][+) -> its own writer ---
+    wire [7:0]  videx_d_w;
+    wire        videx_rd;
+    wire        videx_mode_w;
+    wire        videx_fb_we_w;
+    wire [17:0] videx_fb_data_w;
+    wire        videx_fb_vsync_w;
+
+    generate if (VIDEX_ENABLE) begin : g_videx
+        wire [7:0]  videx_r10_w, videx_r11_w;
+        wire [10:0] videx_start_w, videx_cursor_w;
+        wire        videx_gen_rd_w;
+        wire [8:0]  videx_gen_addr_w;
+        wire [31:0] videx_gen_data_w;
+        wire        videx_gen_valid_w;
+        wire        videx_mem_rd_w, videx_mem_wr_w;
+        wire [20:0] videx_mem_addr_w;
+        wire [31:0] videx_mem_data_w, videx_mem_q_w;
+        wire [3:0]  videx_mem_be_w;
+        wire        videx_mem_available_w, videx_mem_ready_w;
+
+        videx_card #(
+            .ID(VIDEX_ID),
+            .ENABLE(1'b1),
+            .VRAM_EXTERNAL(VIDEX_VRAM_PSRAM)
+        ) videx_card (
+            .a2bus_if(a2bus_if),
+            .a2mem_if(a2mem_if),
+            .slot_if(slot_if),
+
+            .data_o(videx_d_w),
+            .rd_en_o(videx_rd),
+            .rom_en_o(),
+
+            .videx_mode_o(videx_mode_w),
+            .crtc_r10_o(videx_r10_w),
+            .crtc_r11_o(videx_r11_w),
+            .start_addr_o(videx_start_w),
+            .cursor_addr_o(videx_cursor_w),
+
+            .gen_rd_i(videx_gen_rd_w),
+            .gen_addr_i(videx_gen_addr_w),
+            .gen_data_o(videx_gen_data_w),
+            .gen_valid_o(videx_gen_valid_w),
+
+            .mem_rd_o(videx_mem_rd_w),
+            .mem_wr_o(videx_mem_wr_w),
+            .mem_addr_o(videx_mem_addr_w),
+            .mem_data_o(videx_mem_data_w),
+            .mem_be_o(videx_mem_be_w),
+            .mem_available_i(videx_mem_available_w),
+            .mem_ready_i(videx_mem_ready_w),
+            .mem_q_i(videx_mem_q_w),
+            .dbg_rb_late_o()
+        );
+
+        // VRAM memory port: discrete members (as for the debug reader), and
+        // only when the VRAM is in the HyperRAM
+        if (HAS_VIDEX != 0) begin : g_videx_mem
+            assign hr_mem_ports[VIDEX_MEM_PORT].rd      = videx_mem_rd_w;
+            assign hr_mem_ports[VIDEX_MEM_PORT].wr      = videx_mem_wr_w;
+            assign hr_mem_ports[VIDEX_MEM_PORT].addr    = videx_mem_addr_w;
+            assign hr_mem_ports[VIDEX_MEM_PORT].data    = videx_mem_data_w;
+            assign hr_mem_ports[VIDEX_MEM_PORT].byte_en = videx_mem_be_w;
+            assign hr_mem_ports[VIDEX_MEM_PORT].burst   = 1'b0;
+            assign videx_mem_available_w = hr_mem_ports[VIDEX_MEM_PORT].available;
+            assign videx_mem_ready_w     = hr_mem_ports[VIDEX_MEM_PORT].ready;
+            assign videx_mem_q_w         = hr_mem_ports[VIDEX_MEM_PORT].q;
+        end else begin : g_no_videx_mem
+            assign videx_mem_available_w = 1'b0;
+            assign videx_mem_ready_w     = 1'b0;
+            assign videx_mem_q_w         = 32'd0;
+        end
+
+        pixel_stream_if videx_ps();
+
+        videx_gen videx_gen (
+            .clk_i(clk_logic_w),
+            .reset_n_i(video_reset_n_w),
+
+            .a2mem_if(a2mem_if),
+            .sw_gs_i(a2bus_if.sw_gs),
+
+            .pixel_stream(videx_ps),
+
+            .videx_mode_i(videx_mode_w),
+            .crtc_r10_i(videx_r10_w),
+            .crtc_r11_i(videx_r11_w),
+            .start_addr_i(videx_start_w),
+            .cursor_addr_i(videx_cursor_w),
+
+            .vram_rd_o(videx_gen_rd_w),
+            .vram_addr_o(videx_gen_addr_w),
+            .vram_data_i(videx_gen_data_w),
+            .vram_valid_i(videx_gen_valid_w),
+
+            .videx_active_o()
+        );
+
+        framebuffer_writer #(
+            .GAP_CYCLES(4)
+        ) videx_fb_writer (
+            .clk_i(clk_logic_w),
+            .reset_n_i(video_reset_n_w),
+
+            .pixel_stream(videx_ps),
+
+            .scanline_i(scanline_w),
+            .hsync_i(hsync_w),
+            .vsync_i(vsync_w),
+
+            .fb_we_o(videx_fb_we_w),
+            .fb_data_o(videx_fb_data_w),
+            .fb_vsync_o(videx_fb_vsync_w),
+
+            .apple_r_o(),
+            .apple_g_o(),
+            .apple_b_o(),
+            .apple_active_o(),
+            .ssp_r_i(8'd0),
+            .ssp_g_i(8'd0),
+            .ssp_b_i(8'd0),
+            .ssp_active_i(1'b0)
+        );
+    end else begin : g_no_videx
+        assign videx_d_w        = 8'd0;
+        assign videx_rd         = 1'b0;
+        assign videx_mode_w     = 1'b0;
+        assign videx_fb_we_w    = 1'b0;
+        assign videx_fb_data_w  = 18'd0;
+        assign videx_fb_vsync_w = 1'b0;
+    end endgenerate
 
     // Framebuffer output mux — select apple or vgc based on SHRG_MODE
     // Latched at frame boundary for clean transitions
-    reg use_vgc_r;
+    // The feature parameters gate the selects at the wire (Gowin keeps a
+    // constant-D flop, so gating the flop's D alone would keep the muxes).
+    reg use_vgc_ff_r;
+    reg use_videx_ff_r;
     always @(posedge clk_logic_w) begin
-        if (vsync_w) use_vgc_r <= a2mem_if.SHRG_MODE;
+        if (vsync_w) begin
+            // Through the video_control_if override: the ESP32's menu renders
+            // into the APPLE plane, so SHR and Videx step aside while it is up
+            use_vgc_ff_r   <= video_control_if.shrg_mode(a2mem_if.SHRG_MODE);
+            // Videx plane (640x216) whenever the card is live in 80-col mode.
+            // Same vsync edge videx_gen latches its own mode on.
+            use_videx_ff_r <= videx_mode_w && !video_control_if.enable;
+        end
     end
+    wire use_vgc_r   = SHR_ENABLE   && use_vgc_ff_r;
+    wire use_videx_r = VIDEX_ENABLE && use_videx_ff_r;
 
-    wire fb_we_mux_w          = use_vgc_r ? vgc_fb_we_w    : fb_we_w;
-    wire [17:0] fb_data_mux_w = use_vgc_r ? vgc_fb_data_w  : fb_data_w;
-    wire fb_vsync_mux_w       = use_vgc_r ? vgc_fb_vsync_w : fb_vsync_w;
+    wire fb_we_mux_w          = use_videx_r ? videx_fb_we_w    : use_vgc_r ? vgc_fb_we_w    : fb_we_w;
+    wire [17:0] fb_data_mux_w = use_videx_r ? videx_fb_data_w  : use_vgc_r ? vgc_fb_data_w  : fb_data_w;
+    wire fb_vsync_mux_w       = use_videx_r ? videx_fb_vsync_w : use_vgc_r ? vgc_fb_vsync_w : fb_vsync_w;
 
     // Ensoniq DOC5503 Sound
 
@@ -689,56 +930,78 @@ module top #(
     reg         doc_dbg_vsync_d_r;
     wire        doc_dbg_frame_tick_w = fb_vsync_mux_w && !doc_dbg_vsync_d_r;
 
-    sound_glu #(
-        .ENABLE(ENSONIQ_ENABLE),
-        .MONO_MIX(ENSONIQ_MONO_MIX),
-        // A/B result 2026-08-02: USE_BSRAM(1) = audibly perfect on the same
-        // hardware/title; pipelined DDR3 = distorted with clean memory
-        // counters. Distortion is introduced by the pipelined variant, not
-        // inherited. Diagnosis in progress (consume-hole 0x80s vs register-
-        // bank restructure); prime_miss is on overlay Hex 4 to discriminate.
-        // DDR3 build with the GLU write-starvation fix (port priority above
-        // FB + 32-deep queue) and the write-drop counter finally visible.
-        .USE_BSRAM(0),
-        .USE_DDR3_PIPELINED(0),   // RESOURCE AUDIT §7.5 measurement build
-        // FF register banks: 0 BSRAM vs ~2k FF. The DPB/packed-record banks
-        // (BANKS_IN_BSRAM=1) spend 6 blocks at low fill for state the fabric
-        // holds comfortably (regs at 44%); GW5A has no distributed RAM, so
-        // FFs are the honest medium for a 320-byte register file. The FF
-        // path is baseline-equivalent read timing and is co-validated by
-        // every suite run (both modes). See ensoniq_ddr3_pipelined_design.md
-        // for the 1-block scheduled-SDPB endpoint if BSRAM pressure returns.
-        .DOC_BANKS_IN_BSRAM(1),   // RESOURCE AUDIT §7.5 measurement build: banks in BSRAM
-        .GLU_WR_ACK_AVAIL(1)   // DDR3 CDC never pulses ready on writes
-    ) sg (
-        .a2bus_if(a2bus_if),
-        .data_o(sg_d_w),
-        .rd_en_o(sg_rd_w),
+    // Not built in the II variant (no DOC, no GLU, and their two memory
+    // ports are not in the arbiter).
+    generate if (ENSONIQ_ENABLE) begin : g_ensoniq
+        sound_glu #(
+            .ENABLE(ENSONIQ_ENABLE),
+            .MONO_MIX(ENSONIQ_MONO_MIX),
+            // A/B result 2026-08-02: USE_BSRAM(1) = audibly perfect on the same
+            // hardware/title; pipelined DDR3 = distorted with clean memory
+            // counters. Distortion is introduced by the pipelined variant, not
+            // inherited. Diagnosis in progress (consume-hole 0x80s vs register-
+            // bank restructure); prime_miss is on overlay Hex 4 to discriminate.
+            // DDR3 build with the GLU write-starvation fix (port priority above
+            // FB + 32-deep queue) and the write-drop counter finally visible.
+            .USE_BSRAM(0),
+            .USE_DDR3_PIPELINED(0),   // RESOURCE AUDIT §7.5 measurement build
+            // FF register banks: 0 BSRAM vs ~2k FF. The DPB/packed-record banks
+            // (BANKS_IN_BSRAM=1) spend 6 blocks at low fill for state the fabric
+            // holds comfortably (regs at 44%); GW5A has no distributed RAM, so
+            // FFs are the honest medium for a 320-byte register file. The FF
+            // path is baseline-equivalent read timing and is co-validated by
+            // every suite run (both modes). See ensoniq_ddr3_pipelined_design.md
+            // for the 1-block scheduled-SDPB endpoint if BSRAM pressure returns.
+            .DOC_BANKS_IN_BSRAM(1),   // RESOURCE AUDIT §7.5 measurement build: banks in BSRAM
+            .GLU_WR_ACK_AVAIL(1)   // DDR3 CDC never pulses ready on writes
+        ) sg (
+            .a2bus_if(a2bus_if),
+            .data_o(sg_d_w),
+            .rd_en_o(sg_rd_w),
 
-        .audio_l_o(sg_audio_l),
-        .audio_r_o(sg_audio_r),
+            .audio_l_o(sg_audio_l),
+            .audio_r_o(sg_audio_r),
 
-        .debug_osc_en_o(doc_osc_en_w),
-        .debug_osc_mode_o(doc_osc_mode_w),
-        .debug_osc_halt_o(doc_osc_halt_w),
+            .debug_osc_en_o(doc_osc_en_w),
+            .debug_osc_mode_o(doc_osc_mode_w),
+            .debug_osc_halt_o(doc_osc_halt_w),
 
-        .glu_mem_if(hr_mem_ports[GLU_MEM_PORT]),
-        .glu_wq_drops_o(glu_wq_drops_w),
-        .doc_mem_if(hr_mem_ports[DOC_MEM_PORT]),
-        // Gating disabled: with DOC above the FB ports, deferral is not only
-        // unnecessary but harmful (convoy formation — see priority comment).
-        // Keep fb_fetch_active_w wired in case a future config re-enables.
-        .fb_fetch_active_i(1'b0),
+            .glu_mem_if(hr_mem_ports[GLU_MEM_PORT]),
+            .glu_wq_drops_o(glu_wq_drops_w),
+            .doc_mem_if(hr_mem_ports[DOC_MEM_PORT]),
+            // Gating disabled: with DOC above the FB ports, deferral is not only
+            // unnecessary but harmful (convoy formation — see priority comment).
+            // Keep fb_fetch_active_w wired in case a future config re-enables.
+            .fb_fetch_active_i(1'b0),
 
-        .dbg_doc_prime_miss_o(doc_dbg_prime_miss_w),
-        .dbg_doc_stale_fetch_o(doc_dbg_stale_fetch_w),
-        .dbg_doc_fetch_drop_o(doc_dbg_fetch_drop_w),
-        .dbg_doc_fetch_count_o(doc_dbg_fetch_count_w),
-        .dbg_doc_timeouts_o(doc_dbg_timeouts_w),
-        .dbg_frame_tick_i(doc_dbg_frame_tick_w),
-        .dbg_doc_req_count_o(doc_dbg_req_count_w),
-        .dbg_doc_req_mingap_o(doc_dbg_req_mingap_w)
-    );
+            .dbg_doc_prime_miss_o(doc_dbg_prime_miss_w),
+            .dbg_doc_stale_fetch_o(doc_dbg_stale_fetch_w),
+            .dbg_doc_fetch_drop_o(doc_dbg_fetch_drop_w),
+            .dbg_doc_fetch_count_o(doc_dbg_fetch_count_w),
+            .dbg_doc_timeouts_o(doc_dbg_timeouts_w),
+            .dbg_frame_tick_i(doc_dbg_frame_tick_w),
+            .dbg_doc_req_count_o(doc_dbg_req_count_w),
+            .dbg_doc_req_mingap_o(doc_dbg_req_mingap_w)
+        );
+    end else begin : g_no_ensoniq
+        assign sg_d_w     = 8'd0;
+        assign sg_rd_w    = 1'b0;
+        assign sg_audio_l = 16'd0;
+        assign sg_audio_r = 16'd0;
+        assign doc_osc_en_w   = 8'd0;
+        assign doc_osc_halt_w = 8'd0;
+        for (genvar gi = 0; gi < 8; gi++) begin : g_osc_mode
+            assign doc_osc_mode_w[gi] = 2'd0;
+        end
+        assign glu_wq_drops_w        = 8'd0;
+        assign doc_dbg_prime_miss_w  = 8'd0;
+        assign doc_dbg_stale_fetch_w = 8'd0;
+        assign doc_dbg_fetch_drop_w  = 8'd0;
+        assign doc_dbg_fetch_count_w = 16'd0;
+        assign doc_dbg_timeouts_w    = 16'd0;
+        assign doc_dbg_req_count_w   = 16'd0;
+        assign doc_dbg_req_mingap_w  = 8'd0;
+    end endgenerate
 
     // Per-frame latching for the request instrumentation (clk_logic domain)
     reg [15:0]  doc_dbg_req_prev_r;
@@ -805,16 +1068,138 @@ module top #(
 
     // SuperSprite / F18A: deferred on this board (resource budget). The
     // framebuffer writer's composited input is the plain Apple II video.
-    wire [0:7] ssp_d_w = 8'd0;
-    wire ssp_rd = 1'b0;
-    wire vdp_irq_n = 1'b1;
-    wire [9:0] ssp_audio_w = 10'd0;
-    wire [3:0] vdp_border_r_w = 4'd0, vdp_border_g_w = 4'd0, vdp_border_b_w = 4'd0;
-    wire vdp_border_active_w = 1'b0;
-    wire scanlines_w = sw_scanlines_w;
-    assign rgb_r_w = apple_fb_r_w;
-    assign rgb_g_w = apple_fb_g_w;
-    assign rgb_b_w = apple_fb_b_w;
+    // In the II variant the card is built as on the a2mega: the F18A runs on
+    // clk_logic from a raster synced to scan_timer and composites into the
+    // Apple framebuffer writer.
+    wire [0:7] ssp_d_w;
+    wire ssp_rd;
+    wire vdp_irq_n;
+    wire [9:0] ssp_audio_w;
+    wire [3:0] vdp_border_r_w, vdp_border_g_w, vdp_border_b_w;
+    wire vdp_border_active_w;
+    wire scanlines_w;
+
+    generate if (SUPERSPRITE_ENABLE) begin : g_ssp
+        // VDP raster X: one tick per 4 clk_logic cycles, reset on hsync,
+        // clamped at VDP_HMAX (matches f18a_vga_cont_fb). Y is scanline_w.
+        //
+        // The Apple plane is positioned by pixel COUNT (the framebuffer
+        // writer stores each pixel the generator delivers) but the VDP plane
+        // by TIME: the mix samples whatever the VDP shows at vdp_cx when an
+        // Apple pixel is written. The generator starts a line PIXEL_START_TICK
+        // ticks after hsync, or later if its first video word is not back
+        // from the HyperRAM by then (the shadow read port queues behind the
+        // Videx, Uthernet and framebuffer ports). On a line that starts d
+        // ticks late the whole VDP picture landed d pixels to the left;
+        // which lines varies frame to frame, so a static screen rippled
+        // (hardware, 2026-12-11).
+        //
+        // So the raster waits for the generator: it stops at the position it
+        // has when the first active Apple pixel is due (x 14, phase 1) until
+        // apple_ps.active is up, then goes on. A line that starts on time
+        // never stops and is cycle-identical to the free-running counter; a
+        // late one shows the same VDP columns under the same Apple pixels.
+        // vdp_t keeps the time: it forces the end of the line (the F18A
+        // takes its line tick from x reaching VDP_HMAX and a line has only
+        // ~858 ticks), and it bounds the wait on lines where the generator
+        // does not run.
+        localparam VDP_HMAX      = 10'd856;
+        localparam VDP_WAIT_X    = 10'd14;
+        localparam VDP_WAIT_MAX  = 10'd46;   // give up 32 ticks after the on-time start
+        reg [9:0] vdp_cx;
+        reg [1:0] vdp_div;
+        reg [9:0] vdp_t;
+        reg [1:0] vdp_tdiv;
+        reg       vdp_started;
+        wire vdp_wait_w = (vdp_cx == VDP_WAIT_X) && (vdp_div == 2'd1)
+                          && !vdp_started && !apple_ps.active
+                          && (scanline_w < 9'd192) && (vdp_t < VDP_WAIT_MAX);
+        always @(posedge clk_logic_w) begin
+            if (hsync_w) begin
+                vdp_cx      <= 10'd0;
+                vdp_div     <= 2'd0;
+                vdp_t       <= 10'd0;
+                vdp_tdiv    <= 2'd0;
+                vdp_started <= 1'b0;
+            end else begin
+                vdp_tdiv <= vdp_tdiv + 2'd1;
+                if (vdp_tdiv == 2'd3 && vdp_t < VDP_HMAX) vdp_t <= vdp_t + 10'd1;
+                if (apple_ps.active) vdp_started <= 1'b1;
+                if (!vdp_wait_w) begin
+                    vdp_div <= vdp_div + 2'd1;
+                    if (vdp_div == 2'd3 && vdp_cx < VDP_HMAX) vdp_cx <= vdp_cx + 10'd1;
+                end
+                if (vdp_tdiv == 2'd3 && vdp_t == VDP_HMAX - 10'd1) vdp_cx <= VDP_HMAX;
+            end
+        end
+
+        f18a_gpu_if f18a_gpu_if();
+        assign f18a_gpu_if.running = 1'b0;
+        assign f18a_gpu_if.pause_ack = 1'b1;
+        assign f18a_gpu_if.vwe = 1'b0;
+        assign f18a_gpu_if.vaddr = 14'b0;
+        assign f18a_gpu_if.vdout = 8'b0;
+        assign f18a_gpu_if.pwe = 1'b0;
+        assign f18a_gpu_if.paddr = 6'b0;
+        assign f18a_gpu_if.pdout = 12'b0;
+        assign f18a_gpu_if.rwe = 1'b0;
+        assign f18a_gpu_if.raddr = 13'b0;
+        assign f18a_gpu_if.gstatus = 7'b0;
+
+        SuperSprite #(
+            .ENABLE(1'b1),
+            .ID(SUPERSPRITE_ID),
+            .FORCE_VDP_OVERLAY(SUPERSPRITE_FORCE_VDP_OVERLAY)
+        ) supersprite (
+            .a2bus_if(a2bus_if),
+            .slot_if(slot_if),
+
+            .data_o(ssp_d_w),
+            .rd_en_o(ssp_rd),
+            .irq_n_o(vdp_irq_n),
+
+            .screen_x_i(vdp_cx),
+            .screen_y_i({1'b0, scanline_w}),
+            .apple_vga_r_i(apple_fb_r_w),
+            .apple_vga_g_i(apple_fb_g_w),
+            .apple_vga_b_i(apple_fb_b_w),
+            .apple_vga_active_i(apple_fb_active_w),
+
+            .scanlines_i(sw_scanlines_w),
+
+            .ssp_r_o(rgb_r_w),
+            .ssp_g_o(rgb_g_w),
+            .ssp_b_o(rgb_b_w),
+
+            .scanlines_o(scanlines_w),
+
+            .vdp_ext_video_o(),
+            .vdp_unlocked_o(),
+            .vdp_gmode_o(),
+
+            .vdp_border_r_o(vdp_border_r_w),
+            .vdp_border_g_o(vdp_border_g_w),
+            .vdp_border_b_o(vdp_border_b_w),
+            .vdp_border_active_o(vdp_border_active_w),
+
+            .f18a_gpu_if(f18a_gpu_if),
+
+            .ssp_audio_o(ssp_audio_w)
+        );
+    end else begin : g_no_ssp
+        assign ssp_d_w = 8'd0;
+        assign ssp_rd = 1'b0;
+        assign vdp_irq_n = 1'b1;
+        assign ssp_audio_w = 10'd0;
+        assign vdp_border_r_w = 4'd0;
+        assign vdp_border_g_w = 4'd0;
+        assign vdp_border_b_w = 4'd0;
+        assign vdp_border_active_w = 1'b0;
+        assign scanlines_w = sw_scanlines_w;
+        assign rgb_r_w = apple_fb_r_w;
+        assign rgb_g_w = apple_fb_g_w;
+        assign rgb_b_w = apple_fb_b_w;
+    end endgenerate
 
     // Mockingboard
 
@@ -927,7 +1312,8 @@ module top #(
         .data_o(hdd_d_w),
         .rd_en_o(hdd_rd),
         .ram_hdd_if(hdd_ram_if),
-        .volumes(hdd_volumes)
+        .volumes(hdd_volumes),
+        .smartport_en_i(1'b0)
     );
 
     // Uthernet II (W5100) Ethernet card. The ESP32 services the MACRAW
@@ -944,10 +1330,37 @@ module top #(
     wire [7:0]  u2_host_rdata_w;
     wire [3:0]  u2_cmd_pending_w;
     wire [3:0]  u2_cmd_clr_w;
+    wire        u2_host_rd_start_w;
+    wire [15:0] u2_host_rd_start_addr_w;
+    wire        u2_host_rd_sel_w;
+
+    // Buffer-store memory port: discrete members (as for the debug reader),
+    // tied off when the buffers are block RAMs and the port is not built.
+    wire        u2_mem_rd_w, u2_mem_wr_w;
+    wire [20:0] u2_mem_addr_w;
+    wire [31:0] u2_mem_data_w, u2_mem_q_w;
+    wire [3:0]  u2_mem_be_w;
+    wire        u2_mem_available_w, u2_mem_ready_w;
+    generate if (HAS_U2X != 0) begin : g_u2_mem
+        assign hr_mem_ports[U2_MEM_PORT].rd      = u2_mem_rd_w;
+        assign hr_mem_ports[U2_MEM_PORT].wr      = u2_mem_wr_w;
+        assign hr_mem_ports[U2_MEM_PORT].addr    = u2_mem_addr_w;
+        assign hr_mem_ports[U2_MEM_PORT].data    = u2_mem_data_w;
+        assign hr_mem_ports[U2_MEM_PORT].byte_en = u2_mem_be_w;
+        assign hr_mem_ports[U2_MEM_PORT].burst   = 1'b0;
+        assign u2_mem_available_w = hr_mem_ports[U2_MEM_PORT].available;
+        assign u2_mem_ready_w     = hr_mem_ports[U2_MEM_PORT].ready;
+        assign u2_mem_q_w         = hr_mem_ports[U2_MEM_PORT].q;
+    end else begin : g_no_u2_mem
+        assign u2_mem_available_w = 1'b0;
+        assign u2_mem_ready_w     = 1'b0;
+        assign u2_mem_q_w         = 32'd0;
+    end endgenerate
 
     Uthernet2 #(
         .ENABLE(UTHERNET2_ENABLE),
-        .ID(UTHERNET2_ID)
+        .ID(UTHERNET2_ID),
+        .BUF_EXTERNAL(UTHERNET2_BUF_PSRAM)
     ) uthernet2 (
         .a2bus_if(a2bus_if),
         .slot_if(slot_if),
@@ -960,6 +1373,20 @@ module top #(
         .w5100_host_addr(u2_host_addr_w),
         .w5100_host_wdata(u2_host_wdata_w),
         .w5100_host_rdata(u2_host_rdata_w),
+        .w5100_host_rd_start(u2_host_rd_start_w),
+        .w5100_host_rd_start_addr(u2_host_rd_start_addr_w),
+        .w5100_host_rd_sel(u2_host_rd_sel_w),
+        .mem_rd_o(u2_mem_rd_w),
+        .mem_wr_o(u2_mem_wr_w),
+        .mem_addr_o(u2_mem_addr_w),
+        .mem_data_o(u2_mem_data_w),
+        .mem_be_o(u2_mem_be_w),
+        .mem_available_i(u2_mem_available_w),
+        .mem_ready_i(u2_mem_ready_w),
+        .mem_q_i(u2_mem_q_w),
+        .dbg_buf_a_late(),
+        .dbg_buf_h_late(),
+        .dbg_buf_wr_drop(),
         .cmd_pending_o(u2_cmd_pending_w),
         .cmd_pending_clr(u2_cmd_clr_w),
         .dbg_portb_wr_count(),
@@ -969,7 +1396,7 @@ module top #(
 
     // Data output
 
-    assign data_out_en_w = ssp_rd || mb_rd || ssc_rd || u2_rd || diskii_rd || hdd_rd;
+    assign data_out_en_w = ssp_rd || mb_rd || ssc_rd || u2_rd || diskii_rd || hdd_rd || videx_rd;
 
     assign data_out_w = ssc_rd ? ssc_d_w :
         ssp_rd ? ssp_d_w :
@@ -977,6 +1404,7 @@ module top #(
         u2_rd ? u2_d_w :
         diskii_rd ? diskii_d_w :
         hdd_rd ? hdd_d_w :
+        videx_rd ? videx_d_w :
         a2bus_if.data;
 
     // Interrupts
@@ -1033,7 +1461,7 @@ module top #(
     // (set_multicycle_path) for the two cascaded MULT27X36 of a tap update.
     localparam AUDIO_RATE = 48000;
     localparam [31:0] aflt_rate = 5_594_066;
-    localparam [39:0] acx  = 4258969;
+    localparam [39:0] acx  = `IIR_CX_FIXED;   // dp_defines.v (the filter folds its constant pieces)
     localparam  [7:0] acx0 = 3;
     localparam  [7:0] acx1 = 3;
     localparam  [7:0] acx2 = 1;
@@ -1099,7 +1527,7 @@ module top #(
         .RESYNC_THRESHOLD(2)     // VBL polarity auto-detected via a2bus_if.sw_gs
     ) scan_timer (
         .a2bus_if(a2bus_if),
-        .reset_n_i(a2bus_if.system_reset_n),
+        .reset_n_i(video_reset_n_w),
         .scanline_o(scanline_w),
         .hsync_o(hsync_w),
         .vsync_o(vsync_w),
@@ -1119,14 +1547,14 @@ module top #(
     localparam [9:0]  APPLE_FB_HEIGHT = 10'd192;
     localparam [10:0] VGC_FB_WIDTH    = 11'd640;
     localparam [9:0]  VGC_FB_HEIGHT   = 10'd200;
-    wire [10:0] fb_width_w  = use_vgc_r ? VGC_FB_WIDTH  : APPLE_FB_WIDTH;
-    wire [9:0]  fb_height_w = use_vgc_r ? VGC_FB_HEIGHT : APPLE_FB_HEIGHT;
+    wire [10:0] fb_width_w  = (use_videx_r || use_vgc_r) ? VGC_FB_WIDTH : APPLE_FB_WIDTH;
+    wire [9:0]  fb_height_w = use_videx_r ? 10'd216 : use_vgc_r ? VGC_FB_HEIGHT : APPLE_FB_HEIGHT;
 
     // Border color: convert 4-bit palette index to RGB666
     // Uses {GSP, BORDER_COLOR} as 5-bit index into 32-entry palette,
     // same as apple_video_fb.sv: entries 0-15 = Apple II, 16-31 = IIgs
     wire border_gsp_w = a2bus_if.sw_gs;
-    wire [4:0] border_idx_w = {border_gsp_w, a2mem_if.BORDER_COLOR};
+    wire [4:0] border_idx_w = {border_gsp_w, video_control_if.border_color(a2mem_if.BORDER_COLOR)};
     wire [11:0] border_palette_w [0:31];
     assign border_palette_w = '{
         12'h000, 12'h924, 12'h42a, 12'hd4e,   // Apple II  0-3
@@ -1147,7 +1575,7 @@ module top #(
     wire [17:0] vdp_border_rgb666_w = {vdp_border_r_w, 2'b00,
                                         vdp_border_g_w, 2'b00,
                                         vdp_border_b_w, 2'b00};
-    wire [17:0] border_rgb666_w = vdp_border_active_w ? vdp_border_rgb666_w : apple_border_rgb666_w;
+    wire [17:0] border_rgb666_w = (vdp_border_active_w && !video_control_if.enable) ? vdp_border_rgb666_w : apple_border_rgb666_w;
 
     wire init_calib_complete_w;
     wire ddr_rst_w;
@@ -1230,22 +1658,31 @@ module top #(
         .hr_ck (hr_ck), .hr_cs_n (hr_cs_n), .hr_rwds (hr_rwds), .hr_dq (hr_dq)
     );
 
-    // packed tables, port 0 in the LOW field (see hyperram_ports.sv); the
-    // 7-port tables are sliced to the ports actually built
-    localparam [7*21-1:0] HR_PORT_BASES_7 =
-                           {21'd0,               // [6] debug reader (absolute, MEM_PEEK only)
-                            FB_WORD_BASE,        // [5] FB read
-                            FB_WORD_BASE,        // [4] FB write
-                            ENSONIQ_WORD_BASE,   // [3] GLU sound-RAM write
-                            SHADOW_WORD_BASE,    // [2] shadow write
-                            SHADOW_WORD_BASE,    // [1] shadow read
-                            ENSONIQ_WORD_BASE};  // [0] DOC wavetable read
-    localparam [7*5-1:0]  HR_PORT_BURSTS_7 = {5'd4, 5'd8, 5'd4, 5'd4, 5'd4, 5'd4, 5'd4};
+    // packed tables, port 0 in the LOW field (see hyperram_ports.sv), built
+    // from the port numbers above so every variant gets its own layout. Nine
+    // fields wide (the most any variant can build), sliced to the ports built.
+    // The debug reader's base is 0 (absolute addresses). Bursts are 4 words
+    // except the FB read port's 8.
+    localparam [9*21-1:0] HR_B_FB     = FB_WORD_BASE;
+    localparam [9*21-1:0] HR_B_SHADOW = SHADOW_WORD_BASE;
+    localparam [9*21-1:0] HR_B_ENS    = ENSONIQ_WORD_BASE;
+    localparam [9*21-1:0] HR_B_VIDEX  = VIDEX_WORD_BASE;
+    localparam [9*21-1:0] HR_B_U2     = U2_WORD_BASE;
+    localparam [9*21-1:0] HR_PORT_BASES_SEL =
+          (HR_B_FB     << (21 * FB_READ_PORT))
+        | (HR_B_FB     << (21 * FB_WRITE_PORT))
+        | (HR_B_SHADOW << (21 * SHADOW_WRITE_PORT))
+        | (HR_B_SHADOW << (21 * SHADOW_READ_PORT))
+        | (ENSONIQ_ENABLE ? (HR_B_ENS << (21 * GLU_MEM_PORT)) | (HR_B_ENS << (21 * DOC_MEM_PORT)) : 189'd0)
+        | (HAS_VIDEX != 0 ? (HR_B_VIDEX << (21 * VIDEX_MEM_PORT)) : 189'd0)
+        | (HAS_U2X != 0   ? (HR_B_U2 << (21 * U2_MEM_PORT)) : 189'd0);
+    localparam [9*5-1:0]  HR_BURST_8  = 5'd4 ^ 5'd8;
+    localparam [9*5-1:0]  HR_PORT_BURSTS_SEL = {9{5'd4}} ^ (HR_BURST_8 << (5 * FB_READ_PORT));
 
     hyperram_ports_if #(
         .NUM_PORTS        (NUM_DDR3_PORTS),
-        .PORT_BASE_ADDR   (HR_PORT_BASES_7[NUM_DDR3_PORTS*21-1:0]),
-        .PORT_BURST_WORDS (HR_PORT_BURSTS_7[NUM_DDR3_PORTS*5-1:0]),
+        .PORT_BASE_ADDR   (HR_PORT_BASES_SEL[NUM_DDR3_PORTS*21-1:0]),
+        .PORT_BURST_WORDS (HR_PORT_BURSTS_SEL[NUM_DDR3_PORTS*5-1:0]),
         .WIDE_WR_PORT     (FB_WRITE_PORT)
     ) u_hr_ports (
         .clk (clk_logic_w), .rst_n (hr_rst_n_w),
@@ -1364,17 +1801,31 @@ module top #(
     // makes the identical sign-test sequence as +48,000 / -148,500,000 in
     // 29 bits, and the 29-bit carry chain was this core's worst clk_pix
     // path (+0.33 ns, 9 logic levels, 2026-11-15) — same form as the a2mega.
-    logic clk_audio;
+    logic clk_audio_gen = 1'b0;
     logic signed [14:0] aud_acc = -15'sd12_375;
     always_ff @(posedge clk_pixel_w) begin
-        clk_audio <= 1'b0;
+        clk_audio_gen <= 1'b0;
         if (!aud_acc[14]) begin
-            aud_acc   <= aud_acc + 15'sd4 - 15'sd12_375;
-            clk_audio <= 1'b1;
+            aud_acc       <= aud_acc + 15'sd4 - 15'sd12_375;
+            clk_audio_gen <= 1'b1;
         end else begin
             aud_acc <= aud_acc + 15'sd4;
         end
     end
+    // Strobe relay (2026-12-11). The strobe is one flop next to the
+    // accumulator, but its 33 loads are two clusters on the far side of the
+    // die (the audio CDC mailbox and the DisplayPort sample buffer): one 5.2-5.5 ns net with no logic on it, the
+    // thinnest clk_pix path of both a2p25 cores (+0.02..+0.04 ns on some
+    // rolls). Two hops, the last one a flop per consumer. Relay flops alone
+    // did not help: Gowin packed them beside the source (clk_audio at column
+    // 15-24, loads at 67-87), so they are instantiated by name and pinned at
+    // the centre of the die in a2p25.cst (INS_LOC "u_aud_stb_*"; HDL-named
+    // instances, see docs/ci.md), which bounds every hop to half the die. Both consumers see the same cycle, two
+    // pixel clocks late; the strobe's phase is arbitrary.
+    wire clk_audio_r1, clk_audio_cdc, clk_audio;
+    DFF u_aud_stb_r1  (.Q(clk_audio_r1),  .D(clk_audio_gen), .CLK(clk_pixel_w)) /* synthesis syn_preserve = 1 */;
+    DFF u_aud_stb_cdc (.Q(clk_audio_cdc), .D(clk_audio_r1),  .CLK(clk_pixel_w)) /* synthesis syn_preserve = 1 */;   // -> i_audio_cdc
+    DFF u_aud_stb_dp  (.Q(clk_audio),     .D(clk_audio_r1),  .CLK(clk_pixel_w)) /* synthesis syn_preserve = 1 */;   // -> i_dp
 
     // Audio CDC: clk_logic (54 MHz) -> clk_pixel (148.5 MHz). The two clocks
     // come from different PLLs and the SDC declares them asynchronous, so the
@@ -1392,12 +1843,12 @@ module top #(
     // back but ignored, indices 48-51 read 0); the raw flops and the mixed
     // detector went for logic budget once the filter stage took the core to
     // 83 %. The consumed-stream jump / max-step counters (52-54) stay.
-    audio_sample_cdc #(.W(16), .JUMP_THRESH(2048), .RAW_PATH(0)) i_audio_cdc (
+    audio_sample_cdc #(.W(16), .JUMP_THRESH(2048), .RAW_PATH(0), .STATS(`A2_INSTR_AUDIO_CDC_STATS)) i_audio_cdc (
         .clk_src    (clk_logic_w),
         .l_src      (flt_audio_l_w),
         .r_src      (flt_audio_r_w),
         .clk_dst    (clk_pixel_w),
-        .strobe_dst (clk_audio),
+        .strobe_dst (clk_audio_cdc),
         .sel_safe   (aud_ctl_w[0]),
         .clear      (aud_ctl_w[1]),
         .l_dst      (audio_sample_word[0]),
@@ -1440,16 +1891,21 @@ module top #(
     wire dp_auxch_in_w, dp_auxch_out_w, dp_auxch_tri_w;
 
     // 100 MHz management/AUX-bit-timing clock
-    wire clk100_w;
-    gowin_mgmt_pll i_mgmt_pll (.lock(), .clkout(clk100_w), .clkin(clk));
+    // DisplayPort management clock = the 50 MHz board oscillator itself
+    // (MGMT_DIV_LOG2 = 1). AUX is a 1 Mbit/s bus: at 50 MHz the bit engine
+    // still takes 25 samples per half-bit, and the link ladder gets 20 ns
+    // a cycle. At 100 MHz (its own PLL, gowin_mgmt_pll) the ladder was the
+    // timing floor of every roll once the device filled up (2026-12-09).
+    localparam DP_MGMT_DIV_LOG2 = 1;
+    wire dp_mgmt_clk_w = clk;
 
     // CLOSED-LOOP AUX (08-30 port from dp_test): the campaign-proven
     // TLVDS pad cell (see dp_aux_pad.sv for the round 6-10 history).
     // CST changed in lockstep: dp_aux_p = LVDS25 pair G15,G16 with
     // PULL_MODE=DOWN; the old two-pin LVCMOS33 pseudo-diff entries and
     // the "AUX receive electrically dead" era are over.
-    dp_aux_pad #(.AUX_TLVDS(1)) i_aux_pad (
-        .clk100    (clk100_w),
+    dp_aux_pad #(.AUX_TLVDS(1), .MGMT_DIV_LOG2(DP_MGMT_DIV_LOG2)) i_aux_pad (
+        .clk100    (dp_mgmt_clk_w),
         .dp_aux_p  (dp_aux_p),
         .dp_aux_n  (dp_aux_n),
         .auxch_in  (dp_auxch_in_w),
@@ -1478,6 +1934,7 @@ module top #(
         .FIFO_LINES       (1),       // 512 words (was 11 lines); level swings +-60 at prefill
         .PIXEL_BITS       (16),      // RGB565 through the CDC FIFO: 512 x 65 = 4 blocks, not 6 (B4)
         .PREFILL_WORDS    (256),     // half a line
+        .MGMT_DIV_LOG2    (DP_MGMT_DIV_LOG2),
         .BLIND_SINK       (0),
         .HPD_DISCONNECT_RESETS(1),
         .ENABLE_AFE_ADJUST(0),       // swing/pre-emphasis live in the SN75DP130
@@ -1488,7 +1945,7 @@ module top #(
         .LATE_REPLY_DRAIN (1),   // converter AUX_DEFER replies carry trailing bytes (10-12)
         .IRQ_SERVICE      (2),
         .POLITE_ATTACH    (1),
-        .ERRCNT_READ      (1),
+        .ERRCNT_READ      (`A2_INSTR_STATS),   // DPCD symbol-error-count read: diagnostics only
         .LINK_CHECK       (1),
         .LINK_CHECK_CLKS  (27'd19999999),   // 200 ms
         .ECHO_SINK_ADJUST (1),
@@ -1504,7 +1961,7 @@ module top #(
         .AUDIO_RATE       (AUDIO_RATE),
         .AUDIO_BIT_WIDTH  (16)
     ) i_dp (
-        .clk100            (clk100_w),
+        .clk100            (dp_mgmt_clk_w),
         .refclk0           (1'b0),
         .refclk1           (1'b0),
         .sim_clk_pixel     (1'b0),
@@ -1569,7 +2026,7 @@ module top #(
         .POL_INV       (4'h0),
         .PROBE         (0)
     ) i_phy (
-        .mgmt_clk        (clk100_w),
+        .mgmt_clk        (dp_mgmt_clk_w),
         .clk_dphy_ref    (clk54_pll_w),
         .clk_md          (clk),
         .reset           (ddr_rst_w),
@@ -1666,58 +2123,39 @@ module top #(
     end
 
     // =========================================================================
-    // OSD text overlay — ESP32 menu/console text page (clk_pixel domain)
+    // ESP32 menu: video-bank OSD (see the Memory section). Nothing is painted
+    // here. The two register stages the old overlay had in the pixel path
+    // stay, so the picture keeps its place against the scanline stage, the
+    // DebugOverlay and the sync signals. The first one also blanks the
+    // picture (black) until the framebuffer holds a frame the generators
+    // wrote since the video reset (as on the a2mega): VIDEO_BLANK_VSYNCS
+    // frame starts.
     // =========================================================================
-    // Painted over the framebuffer output (opaque when enabled), upstream of
-    // the DebugOverlay. The text page BSRAM lives in the ESP32 OSPI connector
-    // (XFER SPACE 1); its port B is clocked here in clk_pixel.
-
-    wire [10:0] osd_vram_addr_w;
-    wire [7:0]  osd_vram_data_w;
     wire [23:0] osd_rgb_w;
-
-    // ESP32-controlled video interface (declared here because the OSD enable
-    // is consumed in this section; driven by esp32_ospi_connector below)
-    video_control_if esp_video_control_if();
-
-    // OSD enable: quasi-static, CDC from clk_logic to clk_pixel
-    reg osd_en_sync0, osd_en_sync1;
-    always @(posedge clk_pixel_w) begin
-        osd_en_sync0 <= esp_video_control_if.enable;
-        osd_en_sync1 <= osd_en_sync0;
+    localparam [1:0] VIDEO_BLANK_VSYNCS = 2'd3;
+    reg       vblank_vs_q_r;
+    reg [1:0] vblank_vs_cnt_r;
+    reg       video_blank_r;
+    always @(posedge clk_logic_w or negedge video_reset_n_w) begin
+        if (!video_reset_n_w) begin
+            vblank_vs_q_r   <= 1'b0;
+            vblank_vs_cnt_r <= 2'd0;
+            video_blank_r   <= 1'b1;
+        end else begin
+            vblank_vs_q_r <= vsync_w;
+            if (vsync_w && !vblank_vs_q_r && vblank_vs_cnt_r != VIDEO_BLANK_VSYNCS)
+                vblank_vs_cnt_r <= vblank_vs_cnt_r + 2'd1;
+            video_blank_r <= (vblank_vs_cnt_r != VIDEO_BLANK_VSYNCS);
+        end
     end
-
-    reg [23:0] fb_rgb_osd_r;
-    always @(posedge clk_pixel_w) fb_rgb_osd_r <= fb_rgb_w;
-
-    osd_text_overlay #(
-        .X_OFFSET(120),   // Apple-display-matched: 1680x960, the same rectangle
-        .Y_OFFSET(60),    // as the framebuffer's x3/x5 scan-out window
-        .H_REP(6),        // 3x of the 2x-doubled source, like the Apple fb
-        .V_REP(5)
-    ) osd_overlay (
-        .clk_i      (clk_pixel_w),
-        .reset_n    (device_reset_n_w),
-        .enable_i   (osd_en_sync1),
-
-        .screen_x_i (ovl_cx_q),
-        .screen_y_i (ovl_cy_q),
-
-        .vram_addr_o(osd_vram_addr_w),
-        .vram_data_i(osd_vram_data_w),
-
-        // Registered fb feed: the line_buf BSRAM -> mix -> output-reg hop
-        // misses setup at 148.5 MHz (module predates the 1080p port; worst
-        // -0.28 ns). One register here relaxes it; the base video shifts
-        // 1 px under the OSD text — imperceptible.
-        .r_i        (fb_rgb_osd_r[23:16]),
-        .g_i        (fb_rgb_osd_r[15:8]),
-        .b_i        (fb_rgb_osd_r[7:0]),
-
-        .r_o        (osd_rgb_w[23:16]),
-        .g_o        (osd_rgb_w[15:8]),
-        .b_o        (osd_rgb_w[7:0])
-    );
+    reg [1:0]  video_blank_px_s = 2'b11;     // clk_logic -> clk_pixel
+    reg [23:0] fb_rgb_osd_r, fb_rgb_osd2_r;
+    always @(posedge clk_pixel_w) begin
+        video_blank_px_s <= {video_blank_px_s[0], video_blank_r};
+        fb_rgb_osd_r  <= video_blank_px_s[1] ? 24'h000000 : fb_rgb_w;
+        fb_rgb_osd2_r <= fb_rgb_osd_r;
+    end
+    assign osd_rgb_w = fb_rgb_osd2_r;
 
     // =========================================================================
     // Scanline effect — ONE place, on the video+OSD composite, scale-aware
@@ -1864,7 +2302,7 @@ module top #(
         // the meter, not the measured clock.
         reg [27:0] c1h_cnt_r = '0, c1h_last_r = '0, c1h_delta_r = '0;
         reg [2:0]  c1h_tgl_sync_r = '0;
-        always @(posedge clk100_w) begin
+        always @(posedge dp_mgmt_clk_w) begin
             c1h_cnt_r      <= c1h_cnt_r + 28'd1;
             c1h_tgl_sync_r <= {c1h_tgl_sync_r[1:0], cmw_tgl_r};
             if (c1h_tgl_sync_r[2] != c1h_tgl_sync_r[1]) begin
@@ -1961,8 +2399,8 @@ module top #(
     // (live-debugged failure). Matched 2FF-vs-2FF paths sample mid-window.
 
     // ESP32 control interfaces. The F18A GPU interface is a placeholder (the
-    // SuperSprite has its own tied-off instance); esp_video_control_if.enable
-    // gates the OSD text overlay.
+    // SuperSprite has its own tied-off instance). The connector drives
+    // video_control_if: the menu is the video-bank OSD.
     f18a_gpu_if esp_f18a_gpu_if();
 
     // =========================================================================
@@ -2014,7 +2452,7 @@ module top #(
 
         .slotmaker_config_if(slotmaker_config_if),
         .f18a_gpu_if(esp_f18a_gpu_if),
-        .video_control_if(esp_video_control_if),
+        .video_control_if(video_control_if),
         .volumes(volumes),
         .hdd_volumes(hdd_volumes),
         .a2bus_control_if(a2bus_control_if),
@@ -2034,39 +2472,39 @@ module top #(
         .key0_i(key0_sync1),
         .key1_i(key1_sync1),
 
-        .dbg_video_ss_i(dbg_video_ss_w),
+        .dbg_video_ss_i(`A2_DBG(dbg_video_ss_w)),
         // a2p25: viddbg 0x71 "C029 writes" = DOC fetch timeouts (wraps),
         //        viddbg 0x72 "last"        = DOC max fetch latency (clk_logic cycles, 18.5 ns)
-        .dbg_c029_cnt_i(doc_dbg_stale_fetch_w),
-        .dbg_c029_last_i(doc_dbg_prime_miss_w),
-        .dbg_vgc_hsync_i(vgc_dbg_missed_hsync_w),
-        .dbg_shadow_drop_i(shadow_dbg_drop_w),
-        .dbg_fb_flags_i(fb_dbg_flags_w),
-        .dbg_resp_ovfl_i(dbg_resp_ovfl_sync1),
-        .dbg_shadow_rd_i(shadow_dbg_rd_state_w),
-        .dbg_vgc_starved_i(vgc_dbg_starved_w),
-        .dbg_usb_line_i(dbg_usb_line_w),
-        .dbg_usb_pc_i(dbg_usb_pc_w),
-        .dbg_usb_desc_i(usb_dbg_desc_sync1),
-        .dbg_usb_flags_i(usb_dbg_flags_sync1),
-        .dbg_usb_cnt_start_i(usb_cnt_start_sync1),
-        .dbg_usb_cnt_rdy_i(usb_cnt_rdy_sync1),
-        .dbg_ddr3_retry_i(ddr3_retry_sync1),
-        .dbg_ddr3_seq_i({3'b0, ddr3_seq_sync1}),
-        .dbg_doc_reqf_i(doc_dbg_req_frame_r),
-        .dbg_doc_missf_i(doc_dbg_miss_frame_r),
-        .dbg_doc_tof_i(doc_dbg_to_frame_r),
-        .dbg_glu_drops_i(glu_wq_drops_w),
-        .dbg_doc_fdrop_i(doc_dbg_fetch_drop_w),
-        .dbg_aud_i(aud_cdc_dbg_w),
+        .dbg_c029_cnt_i(`A2_DBG(doc_dbg_stale_fetch_w)),
+        .dbg_c029_last_i(`A2_DBG(doc_dbg_prime_miss_w)),
+        .dbg_vgc_hsync_i(`A2_DBG(vgc_dbg_missed_hsync_w)),
+        .dbg_shadow_drop_i(`A2_DBG(shadow_dbg_drop_w)),
+        .dbg_fb_flags_i(`A2_DBG(fb_dbg_flags_w)),
+        .dbg_resp_ovfl_i(`A2_DBG(dbg_resp_ovfl_sync1)),
+        .dbg_shadow_rd_i(`A2_DBG(shadow_dbg_rd_state_w)),
+        .dbg_vgc_starved_i(`A2_DBG(vgc_dbg_starved_w)),
+        .dbg_usb_line_i(`A2_DBG(dbg_usb_line_w)),
+        .dbg_usb_pc_i(`A2_DBG(dbg_usb_pc_w)),
+        .dbg_usb_desc_i(`A2_DBG(usb_dbg_desc_sync1)),
+        .dbg_usb_flags_i(`A2_DBG(usb_dbg_flags_sync1)),
+        .dbg_usb_cnt_start_i(`A2_DBG(usb_cnt_start_sync1)),
+        .dbg_usb_cnt_rdy_i(`A2_DBG(usb_cnt_rdy_sync1)),
+        .dbg_ddr3_retry_i(`A2_DBG(ddr3_retry_sync1)),
+        .dbg_ddr3_seq_i(`A2_DBG({3'b0, ddr3_seq_sync1})),
+        .dbg_doc_reqf_i(`A2_DBG(doc_dbg_req_frame_r)),
+        .dbg_doc_missf_i(`A2_DBG(doc_dbg_miss_frame_r)),
+        .dbg_doc_tof_i(`A2_DBG(doc_dbg_to_frame_r)),
+        .dbg_glu_drops_i(`A2_DBG(glu_wq_drops_w)),
+        .dbg_doc_fdrop_i(`A2_DBG(doc_dbg_fetch_drop_w)),
+        .dbg_aud_i(`A2_DBG(aud_cdc_dbg_w)),
         .aud_ctl_o(aud_ctl_w),
         // a2mega-only debug sources, tied off (2026-10-22 merge): DP SERDES /
         // link readback and the IIgs CPU-socket window. The a2p25 could
         // feed dbg_dp_caps_i from dp_transmitter's debug_sink_caps (census
         // second gate) the way the a2mega top does — follow-up.
-        .dbg_dp_caps_i(16'd0),
-        .dbg_dp_status_i(8'd0),
-        .dbg_dp_serdes_i(8'd0),
+        .dbg_dp_caps_i(`A2_DBG(16'd0)),
+        .dbg_dp_status_i(`A2_DBG(8'd0)),
+        .dbg_dp_serdes_i(`A2_DBG(8'd0)),
         .gs_ctrl_o(),
         .gs_out_extra_o(),
         .gs_hold_tap_o(),
@@ -2083,20 +2521,22 @@ module top #(
 
         .dbg_mem_addr_o(dbg_mem_addr_w),
         .dbg_mem_go_o(dbg_mem_go_w),
-        .dbg_mem_busy_i(dbg_mem_busy_w),
-        .dbg_mem_data_i(dbg_mem_data_w),
-
+        .dbg_mem_busy_i(`A2_DBG(dbg_mem_busy_w)),
+        .dbg_mem_data_i(`A2_DBG(dbg_mem_data_w)),
         .w5100_host_wr(u2_host_wr_w),
         .w5100_host_addr(u2_host_addr_w),
         .w5100_host_wdata(u2_host_wdata_w),
         .w5100_host_rdata(u2_host_rdata_w),
+        .w5100_host_rd_start(u2_host_rd_start_w),
+        .w5100_host_rd_start_addr(u2_host_rd_start_addr_w),
+        .w5100_host_rd_sel(u2_host_rd_sel_w),
         .w5100_cmd_pending(u2_cmd_pending_w),
         .w5100_cmd_clr(u2_cmd_clr_w),
 
         .scratch_o(),
         .mcu_ready_o(),
 
-        .osd_clk_i(clk_pixel_w),
+        .osd_clk_i(clk_logic_w),
         .osd_addr_i(osd_vram_addr_w),
         .osd_data_o(osd_vram_data_w)
     );

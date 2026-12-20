@@ -50,7 +50,8 @@
 module audio_sample_cdc #(
     parameter int W           = 16,
     parameter int JUMP_THRESH = 2048,
-    parameter bit RAW_PATH    = 1       // 0: mailbox only, no raw path / mixed detector
+    parameter bit RAW_PATH    = 1,      // 0: mailbox only, no raw path / mixed detector
+    parameter bit STATS       = 1       // 0: no consumed-stream step statistics, dbg[55:32] reads 0
 ) (
     input  logic          clk_src,
     input  logic [W-1:0]  l_src,
@@ -129,8 +130,7 @@ module audio_sample_cdc #(
     // register it before counting. The step detector (mux, two subtracts,
     // abs, compare) is 16 ns of logic, so it runs as a pipeline after each
     // strobe: the next strobe is 3,094 cycles away.
-    logic [15:0] mixed_cnt = '0, mixed_consumed_cnt = '0, jump_cnt = '0;
-    logic [W-1:0] max_delta = '0;
+    logic [15:0] mixed_cnt = '0, mixed_consumed_cnt = '0;
 
     logic mixed_r = 1'b0, strobe_r = 1'b0;
     always_ff @(posedge clk_dst) begin
@@ -138,56 +138,84 @@ module audio_sample_cdc #(
         strobe_r <= strobe_dst;
     end
 
-    // step pipeline
-    logic [WW-1:0] cur_r = '0, prev_r = '0;
-    logic signed [W:0] dl_r = '0, dr_r = '0;
-    logic [W-1:0] al_r = '0, ar_r = '0, dmax_r = '0;
-    logic [4:1] st = '0;                 // one-hot-ish stage pulses
+    // Step pipeline. Its registers carry the sp_ prefix and move only on the
+    // stage pulses st[1..4], which come four clk_dst cycles apart (the next
+    // strobe is ~3,000 cycles away, so the results are just a few cycles
+    // later). Every path from an sp_ register to an sp_ register therefore
+    // has at least four cycles, and a board may give them a multicycle
+    // budget of 3:
+    //   set_multicycle_path 3 -setup -from [get_regs {<inst>/sp_*}] -to [get_regs {<inst>/sp_*}]
+    //   set_multicycle_path 2 -hold  -from [get_regs {<inst>/sp_*}] -to [get_regs {<inst>/sp_*}]
+    // One stage per cycle, the 16-bit compares here were the worst clk_pix
+    // paths on the a2p25 (148.5 MHz) whenever placement was less than ideal.
+    // A clear aborts a pipeline in flight, so the first update after it is
+    // again at least four cycles behind the last change to the statistics.
+    logic [W-1:0] sp_max_delta_w;
+    logic [15:0]  sp_jump_cnt_w;
+    generate if (STATS) begin : g_stats
+    logic [WW-1:0] sp_cur_r = '0, sp_prev_r = '0;
+    logic signed [W:0] sp_dl_r = '0, sp_dr_r = '0;
+    logic [W-1:0] sp_al_r = '0, sp_ar_r = '0, sp_dmax_r = '0;
+    logic [W-1:0]  sp_max_delta = '0;
+    logic [15:0]   sp_jump_cnt  = '0;
+    logic [4:0] sq = '0;                 // 0 idle; 1..16 after a strobe
+    logic [4:1] st = '0;                 // registered stage pulses
     always_ff @(posedge clk_dst) begin
-        st <= {st[3:1], strobe_dst};
+        if (clr_s)            sq <= 5'd0;
+        else if (strobe_dst)  sq <= 5'd1;
+        else if (sq != 5'd0)  sq <= (sq == 5'd16) ? 5'd0 : sq + 5'd1;
+        st <= clr_s ? 4'b0000 : {sq == 5'd15, sq == 5'd11, sq == 5'd7, sq == 5'd3};
         if (strobe_dst) begin
-            cur_r  <= sel_word_w;
-            prev_r <= cur_r;
+            sp_cur_r  <= sel_word_w;
+            sp_prev_r <= sp_cur_r;
         end
         if (st[1]) begin
-            dl_r <= $signed({cur_r[W-1], cur_r[W-1:0]})   - $signed({prev_r[W-1], prev_r[W-1:0]});
-            dr_r <= $signed({cur_r[WW-1], cur_r[WW-1:W]}) - $signed({prev_r[WW-1], prev_r[WW-1:W]});
+            sp_dl_r <= $signed({sp_cur_r[W-1], sp_cur_r[W-1:0]})   - $signed({sp_prev_r[W-1], sp_prev_r[W-1:0]});
+            sp_dr_r <= $signed({sp_cur_r[WW-1], sp_cur_r[WW-1:W]}) - $signed({sp_prev_r[WW-1], sp_prev_r[WW-1:W]});
         end
         if (st[2]) begin
             // one's-complement magnitude: |x| - 1 for negative x. Exact enough
-            // for a threshold count and a maximum, and it removes a 16-bit
-            // carry chain from the 148.5 MHz domain (roll 1 of the default-on
-            // build placed the two's-complement form at +0.186 ns).
-            al_r <= dl_r[W] ? ~dl_r[W-1:0] : dl_r[W-1:0];
-            ar_r <= dr_r[W] ? ~dr_r[W-1:0] : dr_r[W-1:0];
+            // for a threshold count and a maximum.
+            sp_al_r <= sp_dl_r[W] ? ~sp_dl_r[W-1:0] : sp_dl_r[W-1:0];
+            sp_ar_r <= sp_dr_r[W] ? ~sp_dr_r[W-1:0] : sp_dr_r[W-1:0];
         end
         if (st[3])
-            dmax_r <= (al_r > ar_r) ? al_r : ar_r;
+            sp_dmax_r <= (sp_al_r > sp_ar_r) ? sp_al_r : sp_ar_r;
     end
+
+    always_ff @(posedge clk_dst) begin
+        if (clr_s) begin
+            sp_jump_cnt        <= '0;
+            sp_max_delta       <= '0;
+        end else if (st[4]) begin
+            if (sp_dmax_r > W'(JUMP_THRESH) && sp_jump_cnt != 16'hFFFF)
+                sp_jump_cnt <= sp_jump_cnt + 16'd1;
+            if (sp_dmax_r > sp_max_delta)
+                sp_max_delta <= sp_dmax_r;
+        end
+    end
+    assign sp_max_delta_w = sp_max_delta;
+    assign sp_jump_cnt_w  = sp_jump_cnt;
+    end else begin : g_no_stats
+    assign sp_max_delta_w = '0;
+    assign sp_jump_cnt_w  = '0;
+    end endgenerate
 
     always_ff @(posedge clk_dst) begin
         if (clr_s) begin
             mixed_cnt          <= '0;
             mixed_consumed_cnt <= '0;
-            jump_cnt           <= '0;
-            max_delta          <= '0;
         end else begin
             if (RAW_PATH && mixed_r && mixed_cnt != 16'hFFFF)
                 mixed_cnt <= mixed_cnt + 16'd1;
             if (RAW_PATH && mixed_r && strobe_r && mixed_consumed_cnt != 16'hFFFF)
                 mixed_consumed_cnt <= mixed_consumed_cnt + 16'd1;
-            if (st[4]) begin
-                if (dmax_r > W'(JUMP_THRESH) && jump_cnt != 16'hFFFF)
-                    jump_cnt <= jump_cnt + 16'd1;
-                if (dmax_r > max_delta)
-                    max_delta <= dmax_r;
-            end
         end
     end
 
     assign dbg = {6'b0, clr_s, sel_s,            // [63:56]
-                  max_delta[W-1 -: 8],           // [55:48]
-                  jump_cnt,                      // [47:32]
+                  sp_max_delta_w[W-1 -: 8],      // [55:48]
+                  sp_jump_cnt_w,                 // [47:32]
                   mixed_consumed_cnt,            // [31:16]
                   mixed_cnt};                    // [15:0]
 endmodule

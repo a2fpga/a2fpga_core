@@ -37,7 +37,16 @@ module esp32_ospi_proto_proc #(
     output reg  [2:0]  mem_rd_space,
     output reg  [23:0] mem_rd_addr,
     input  wire        mem_rd_valid,
-    input  wire [7:0]  mem_rd_data
+    input  wire [7:0]  mem_rd_data,
+
+    // Early notice of an XFER: one-cycle pulse when the low 16 address bits
+    // are in (four byte slots before the first read payload byte), with the
+    // direction and space from the header. Lets a slow backing store (e.g.
+    // the Uthernet II buffers in PSRAM) fetch ahead. Optional: leave open.
+    output reg         xfer_start,
+    output reg         xfer_start_rd,
+    output reg  [2:0]  xfer_start_space,
+    output reg  [15:0] xfer_start_addr
 );
 
     // Synchronize SCLK and data to system clock
@@ -230,8 +239,13 @@ module esp32_ospi_proto_proc #(
             mem_rd_req <= 0;
             mem_rd_space <= 0;
             mem_rd_addr <= 0;
+            xfer_start <= 0;
+            xfer_start_rd <= 0;
+            xfer_start_space <= 0;
+            xfer_start_addr <= 0;
         end else begin
             // One-shots
+            xfer_start <= 0;
             reg_wr_req <= 0;
             reg_rd_req <= 0;
             mem_wr_en <= 0;
@@ -348,6 +362,10 @@ module esp32_ospi_proto_proc #(
 
                     ST_XA1: begin
                         addr[15:8] <= rx_byte;
+                        xfer_start       <= 1'b1;
+                        xfer_start_rd    <= sub_dir;
+                        xfer_start_space <= sub_space;
+                        xfer_start_addr  <= {rx_byte, addr[7:0]};
                         st <= ST_XA2;
                     end
 

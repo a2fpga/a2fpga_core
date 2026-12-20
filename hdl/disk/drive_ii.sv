@@ -48,7 +48,9 @@ module drive_ii (
     assign volume_if.active  = drive_active;
     assign volume_if.blk_cnt = 6'd12;                 // 13 sectors = 0x1A00 bytes
     // A save flushes the resident (old) track; a load fetches the new track.
-    assign volume_if.lba     = 32'd13 * (save_req_r ? cur_track_r : req_track_r);
+    // track * 13 as shifts and adds (8 + 4 + 1): a product here takes a DSP cell
+    wire [5:0] lba_track_w   = save_req_r ? cur_track_r : req_track_r;
+    assign volume_if.lba     = {23'd0, lba_track_w, 3'b0} + {24'd0, lba_track_w, 2'b0} + {26'd0, lba_track_w};
     assign volume_if.rd      = load_req_r;
     assign volume_if.wr      = save_req_r;
 

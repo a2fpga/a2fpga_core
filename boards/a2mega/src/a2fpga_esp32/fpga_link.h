@@ -17,6 +17,8 @@ extern "C" {
 // the FPGA responded with the "A2FP" ID.
 bool fpga_link_init(void);
 bool fpga_link_ok(void);
+/* Wait until the FPGA answers with its device ID (after a reload). */
+bool fpga_link_wait_ready(uint32_t timeout_ms);
 
 // Locked register access (returns 0 / 0xFF-safe defaults on link errors)
 uint8_t fpga_reg_read(uint8_t reg);

@@ -65,7 +65,11 @@
 // retry watchdog (sim-caught: at 20 ms/transaction the ladder collides
 // with the watchdog and never finishes).
 module aux_interface #(
-    parameter [15:0] REPLY_TIMEOUT_TICKS = 16'd39999
+    parameter [15:0] REPLY_TIMEOUT_TICKS = 16'd39999,
+    // Management clock = 100 MHz >> MGMT_DIV_LOG2 (0 or 1). The half-bit is
+    // 500 ns: 50 clocks at 100 MHz, 25 at 50 MHz (still 25 samples per
+    // half-bit of a 1 Mbit/s bus). 0 leaves every constant as it was.
+    parameter MGMT_DIV_LOG2 = 0
 )(
        input        clk,
        output [15:0] debug_pmod,
@@ -130,7 +134,9 @@ module aux_interface #(
     reg  snoop;
     
     reg        [7:0] bit_counter;
-    localparam [7:0] bit_counter_max = 8'd49;
+    localparam [7:0] bit_counter_max = (8'd50 >> MGMT_DIV_LOG2) - 8'd1;
+    localparam [5:0] RX_HALFBIT_MAX  = (6'd50 >> MGMT_DIV_LOG2) - 6'd1;
+    localparam [5:0] RX_RESYNC       = 6'd25 >> MGMT_DIV_LOG2;   // lands the sample mid half-bit
 
     reg [15:0] data_sr;
     reg [15:0] busy_sr;
@@ -435,7 +441,7 @@ always @(posedge clk) begin
     //--------------------------------
     // Is it time to sample a new half-bit?
     //--------------------------------
-    if(rx_count == 49) begin  
+    if(rx_count == RX_HALFBIT_MAX) begin  
         rx_a_bit <= 1'b1;
         rx_buffer <= { rx_buffer[14:0], rx_synced};
         rx_bits   <= { rx_bits[14:0],   1'b1};
@@ -528,7 +534,7 @@ always @(posedge clk) begin
     // from when the last transition was seen.
     //----------------------------------------------
     if(rx_synced != rx_last) begin
-        rx_count <= 5'b11001;
+        rx_count <= RX_RESYNC;
     end
     
     //-----------------------------------------------

@@ -80,7 +80,8 @@ module channel_management #(
     parameter LINK_CHECK = 1,
     parameter [26:0] LINK_CHECK_CLKS = 27'd99999999,
     parameter WEDGE_BIT = 30,
-    parameter [31:0] WEDGE_PRELOAD = 32'h1000_0000
+    parameter [31:0] WEDGE_PRELOAD = 32'h1000_0000,
+    parameter MGMT_DIV_LOG2 = 0     // clk100 is really 100 MHz >> this (aux_channel.v)
 )(
         input  clk100,
         // M5 runtime AFE adjust: applied-level declaration in, one pulse
@@ -259,7 +260,7 @@ assign     tx_swing_0p4 = swing_0p4_i;
 assign     tx_swing_0p6 = swing_0p6_i;
 assign     tx_swing_0p8 = swing_0p8_i;
 
-hotplug_decode i_hotplug_decode(
+hotplug_decode #(.CLK_HZ(100000000 >> MGMT_DIV_LOG2)) i_hotplug_decode(
         .clk     (clk100),
         .hpd     (hpd),
         .irq     (hpd_irq),
@@ -308,7 +309,7 @@ hotplug_decode i_hotplug_decode(
                 if (tsl_r != 4'hF) tsl_r <= tsl_r + 4'd1;
             end else begin
                 tsl_tick   <= tsl_tick + 24'd1;
-                tsl_last_r <= (tsl_tick == 24'd9_999_998);
+                tsl_last_r <= (tsl_tick == (24'd10_000_000 >> MGMT_DIV_LOG2) - 24'd2);
             end
         end
         snap_d_r    <= {debug_chstate, status_seq_w, tsl_r};
@@ -337,7 +338,7 @@ hotplug_decode i_hotplug_decode(
     end
     assign debug_sink_caps = {sink_rate_r, sink_lanes_r};
 
-aux_channel #(.LINK_RATE_MBPS(LINK_RATE_MBPS),
+aux_channel #(.MGMT_DIV_LOG2(MGMT_DIV_LOG2), .LINK_RATE_MBPS(LINK_RATE_MBPS),
               .BLIND_SINK(BLIND_SINK),
               .HPD_DISCONNECT_RESETS(HPD_DISCONNECT_RESETS),
               .AFE_ADJUST(AFE_ADJUST), .GATE_GRACE(GATE_GRACE),

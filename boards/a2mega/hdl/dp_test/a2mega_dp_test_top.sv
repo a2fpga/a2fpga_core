@@ -51,8 +51,12 @@ module a2mega_dp_test_top #(
     // ------------------------------------------------------------------
     // 100 MHz management/AUX clock from the board oscillator
     // ------------------------------------------------------------------
-    logic clk100;
-    gowin_mgmt_pll i_mgmt_pll (.lock(), .clkout(clk100), .clkin(clk50_in));
+    // DisplayPort management / AUX clock: the 50 MHz oscillator itself
+    // (2026-12-10; was a 100 MHz PLL). AUX is 1 Mbit/s, so this is still
+    // 25 samples per half bit. Every absolute time in the domain scales
+    // by DP_MGMT_DIV_LOG2. The name clk100 is kept for the diff's sake.
+    localparam DP_MGMT_DIV_LOG2 = 1;
+    wire clk100 = clk50_in;
 
     // ------------------------------------------------------------------
     // AUX analog interface. Two selectable front-ends:
@@ -78,7 +82,7 @@ module a2mega_dp_test_top #(
     // one source of truth for dp_test AND the full core. The round-by-
     // round battle history (rounds 6-10: ELVDS->TLVDS, pulldowns,
     // counter-park, RX sense) lives in dp_aux_pad.sv.
-    dp_aux_pad #(.AUX_TLVDS(AUX_TLVDS)) i_aux_pad (
+    dp_aux_pad #(.AUX_TLVDS(AUX_TLVDS), .MGMT_DIV_LOG2(DP_MGMT_DIV_LOG2)) i_aux_pad (
         .clk100    (clk100),
         .dp_aux_p  (dp_aux_p),
         .dp_aux_n  (dp_aux_n),
@@ -188,6 +192,7 @@ module a2mega_dp_test_top #(
     logic        drp_done;
 
     dp_transmitter #(
+        .MGMT_DIV_LOG2    (DP_MGMT_DIV_LOG2),
         .LANE_COUNT     (2),
         .LINK_RATE_MBPS (2700),
         // same packer schedule as the shipping a2mega core (top.sv sets
@@ -376,11 +381,11 @@ module a2mega_dp_test_top #(
             gap_us8 <= gap_us8 + 8'd1;
         if (!auxch_tri)
             run_len <= '0;
-        else if ((listen_us > 11'd1000) && (auxin_sync[2] != auxin_sync[1])) begin
+        else if ((listen_us > (11'd1000 >> DP_MGMT_DIV_LOG2)) && (auxin_sync[2] != auxin_sync[1])) begin
             gap_us8 <= 8'd0;
             // <2 us since previous edge (200 ticks) -> same burst
-            run_len <= (gap_us8 < 8'd200 && run_len != 8'hFF) ? run_len + 8'd1 : 8'd1;
-        end else if (gap_us8 >= 8'd200)
+            run_len <= (gap_us8 < (8'd200 >> DP_MGMT_DIV_LOG2) && run_len != 8'hFF) ? run_len + 8'd1 : 8'd1;
+        end else if (gap_us8 >= (8'd200 >> DP_MGMT_DIV_LOG2))
             run_len <= '0;
         if (run_len > auxin_edge_cnt)
             auxin_edge_cnt <= run_len;
@@ -431,7 +436,7 @@ module a2mega_dp_test_top #(
         dbg_s0 <= debug;          dbg_s <= dbg_s0;
         frm_s0 <= frame_cnt;      frm_s <= frm_s0;
         flg_s0 <= {dp_hpd, link_established, video_live};
-        c100_s0 <= c100_cnt[26];  c100_s <= c100_s0;
+        c100_s0 <= c100_cnt[26 - DP_MGMT_DIV_LOG2];  c100_s <= c100_s0;
         hp_s0 <= {hpd_present_w, aux_dbg_rx};  hp_s <= hp_s0;  // E: = {sync,bytes}, R: = last byte
         flg_s  <= flg_s0;
         gate_s0 <= aux_dbg_gate;   gate_s <= gate_s0;

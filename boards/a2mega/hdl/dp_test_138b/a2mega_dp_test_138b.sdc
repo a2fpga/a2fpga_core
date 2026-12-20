@@ -18,7 +18,8 @@
 
 // 50 MHz board oscillator -> gowin_mgmt_pll -> 100 MHz AUX clock
 create_clock -name clk50  -period 20.000 -waveform {0 10.000} [get_ports {clk50_in}]
-create_clock -name clk100 -period 10.000 -waveform {0 5.000} [get_pins {i_mgmt_pll/u_pll/PLL_inst/CLKOUT0}]
+// (clk100 is gone: the DisplayPort management domain runs on clk50 since
+// 2026-12-10; i_mgmt_pll is not instantiated.)
 
 // 135 MHz TX word clock from the GTR12 quad (2.7 Gbps / 20), anchored on
 // LANE2 — the bonding master for the a2mega lane pair (same lane on both dies)
@@ -39,7 +40,7 @@ create_clock -name cm_life -period 15.0 [get_pins {i_dp/i_transceiver_bank/i_dp_
 
 // Domains exchange data only through the gray-coded CDC FIFO and 2FF
 // synchronisers; no synchronous cross-domain paths exist.
-set_clock_groups -asynchronous -group [get_clocks {clk50}] -group [get_clocks {clk100}] -group [get_clocks {clk_sym}] -group [get_clocks {clk_pix}] -group [get_clocks {cm_life}]
+set_clock_groups -asynchronous -group [get_clocks {clk50}] -group [get_clocks {clk_sym}] -group [get_clocks {clk_pix}] -group [get_clocks {cm_life}]
 
 // ---------------------------------------------------------------------
 // Durability margin (timing campaign round 2, 2026-09-05). Setup
@@ -51,6 +52,6 @@ set_clock_groups -asynchronous -group [get_clocks {clk50}] -group [get_clocks {c
 // a STRICTER requirement, not an exception; reported slack is after the
 // uncertainty. Do not remove to "fix" a violation.
 // ---------------------------------------------------------------------
-set_clock_uncertainty 0.5 -setup -from [get_clocks {clk100}]
+set_clock_uncertainty 0.5 -setup -from [get_clocks {clk50}]
 set_clock_uncertainty 0.5 -setup -from [get_clocks {clk_sym}]
 set_clock_uncertainty 0.5 -setup -from [get_clocks {clk_pix}]

@@ -297,6 +297,18 @@ architecture rtl of f18a_tiles is
    signal wmul_s                       : std_logic_vector(0 to 7);
    signal bml_yline_r, bml_yline_x     : std_logic_vector(0 to 7);
    signal bml_yoff_r                   : std_logic_vector(0 to 15);
+   signal bml_mul_s                    : std_logic_vector(0 to 15);
+
+   -- The 8x8 multiply is a module of its own (hdl/f18a/f18a_mul8x8*.v) so a
+   -- board can build it as a named DSP cell that a placement constraint can
+   -- reach; the registers around it stay here.
+   component f18a_mul8x8
+      port (
+         a : in  std_logic_vector(7 downto 0);
+         b : in  std_logic_vector(7 downto 0);
+         p : out std_logic_vector(15 downto 0)
+      );
+   end component;
    signal bml_in_x_s                   : std_logic;
    signal bml_in_y_r, bml_in_y_x       : std_logic;
    signal bml_in_area_s                : std_logic;
@@ -744,8 +756,16 @@ begin
    -- based on a row width (40 or 80) that is not a power of 2.  So, the text
    -- position needs to be counted.
    process (clk) begin if rising_edge(clk) then
-      -- 7x7 multiplier, 14-bit result.
-      textstart_r <= (("00" & unsigned(vto_r(1 to 5))) * text_cols_s);
+      -- row * 40 or row * 80, 14-bit result, as shifts and adds (40 = 32 + 8,
+      -- 80 = 64 + 16) rather than a 7x7 multiplier: a product here takes a
+      -- DSP cell, and text_cols_s is only ever 40 or 80 (its MSB tells which).
+      if text_cols_s(0) = '1' then
+         textstart_r <= ("000" & unsigned(vto_r(1 to 5)) & "000000") +
+                        ("00000" & unsigned(vto_r(1 to 5)) & "0000");
+      else
+         textstart_r <= ("0000" & unsigned(vto_r(1 to 5)) & "00000") +
+                        ("000000" & unsigned(vto_r(1 to 5)) & "000");
+      end if;
 
       -- Since division is a multi-step process in hardware, and the FPGA has
       -- dedicated multipliers, multiply by the reciprocal to replace the division.
@@ -765,8 +785,13 @@ begin
       -- 0x156 * (hscroll_s * 2)
       -- 9x9x18 multiplier
       -- Multiply hscroll for both T40 and T80.
-      t40_div6_r <= "101010110" * ("0" & hscroll_s);
-      t80_div6_r <= "101010110" * (hscroll_s & "0");
+      -- 0x156 = 256 + 64 + 16 + 4 + 2, as shifts and adds (no DSP cells)
+      t40_div6_r <= ("00" & hscroll_s & "00000000") + ("0000" & hscroll_s & "000000") +
+                    ("000000" & hscroll_s & "0000") + ("00000000" & hscroll_s & "00") +
+                    ("000000000" & hscroll_s & "0");
+      t80_div6_r <= ("0" & hscroll_s & "000000000") + ("000" & hscroll_s & "0000000") +
+                    ("00000" & hscroll_s & "00000") + ("0000000" & hscroll_s & "000") +
+                    ("00000000" & hscroll_s & "00");
       t_ntba_pos_r <= (text_ntba_s & "0000000000") + std_logic_vector(textstart_r);
       t_ctba_pos_r <= (     ctba_s & "000000")     + std_logic_vector(textstart_r);
    end if; end process;
@@ -789,6 +814,8 @@ begin
    wmul_zadj_s <= '1' when bml_w = 0 else '0';  -- Force a stride of 64 when bml_w == 0
    wmul9bit_s <= (wmul_zadj_s & bml_w) + 3;     -- w + 3
    wmul_s <= '0' & wmul9bit_s(0 to 6);          -- divide-by-4 and reduce to 8-bit
+   u_bml_mul : f18a_mul8x8
+      port map (a => bml_yline_r, b => wmul_s, p => bml_mul_s);
 
    -- Bitmap layer active flags.
    -- bml_xcnt_r starts at bml_x and counts down for each x_linebuf_r.  When
@@ -814,7 +841,7 @@ begin
       -- the Y raster value changes.
       bml_yline_r <= bml_yline_x;
       bml_in_y_r  <= bml_in_y_x;
-      bml_yoff_r  <= bml_yline_r * wmul_s;      -- y_offset from base address, 8x8x16 multiplier
+      bml_yoff_r  <= bml_mul_s;                 -- y_offset from base address, 8x8x16 multiplier (u_bml_mul)
       bml_addr_r  <= bml_addr_x;
    end if; end process;
 

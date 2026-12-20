@@ -24,12 +24,45 @@
 `define A2_FEATURE_UTHERNET2      1   // W5100 buffers = 9 BSRAM; back in after the 2026-11-15 BSRAM pass (RESOURCE_AUDIT §8)
 `define A2_FEATURE_HDD            1
 `define A2_FEATURE_ENSONIQ        1
+`define A2_FEATURE_SHR            1   // IIgs Super Hi-Res (vgc_gen + its framebuffer writer)
+`define A2_FEATURE_VIDEX          0   // Videx VideoTerm 80-column (slot 3, Apple ][+): II variant only
+`define A2_FEATURE_VIDEX_PSRAM    0   // Videx 2 KB VRAM in the HyperRAM instead of block RAM: saves 2 BSRAM for ~830 LUT and a tight CPU read-back; off (the Uthernet move made the room)
+`define A2_FEATURE_U2_BUF_PSRAM   0   // Uthernet II 16 KB packet buffers in the HyperRAM instead of 8 BSRAM (II variant; not yet on hardware)
 
 // ---- instrumentation ----
 `define A2_INSTR_DEBUG_OVERLAY    0   // off since the first clean full-core fit (10-11)
 `define A2_INSTR_EVENT_LOG        0   // no CPU socket; GW5A-25 failed to place with it
 `define A2_INSTR_MEM_PEEK         0   // ESP32 HyperRAM read window (regs 0x34-0x3B) on its own arbiter port; ~150 FF + a 7th port (RESOURCE_AUDIT B6b). Firmware does not use it.
 `define A2_INSTR_TEST_MEM         0   // ESP32 SPACE 0 64-byte test memory, ~512 FF (RESOURCE_AUDIT 7.3). Firmware does not use it.
+`define A2_INSTR_STATS            1   // health counters read over the ESP32 link (framebuffer, DOC, shadow, audio CDC step stats, DP symbol-error read). 0 = they read 0 and the logic behind them is not built. Off on the II variant for logic (87 % full, congested).
+`define A2_INSTR_AUDIO_CDC_STATS  0   // audio CDC consumed-stream step counters (found the GW5A multiplier fault, 11-18). Off: their 16-bit compares sat in the 148.5 MHz domain and need a multicycle constraint Gowin rejects when the registers are absent, so one .sdc cannot serve both settings. Turn on only with that constraint added (see audio_sample_cdc.sv).
+`define A2_DBG(x) ((`A2_INSTR_STATS != 0) ? (x) : '0)
+
+// ---- variant: Apple II / II+ / //e (a2p25_ii.gprj lists hdl/a2p25_ii_defines.v
+// first, which defines A2P25_VARIANT_II). The default above is the IIgs
+// variant. The II variant trades the IIgs-only functions (Ensoniq DOC, SHR)
+// for the cards a II/II+/IIe user wants. Same ESP32 firmware for both: the
+// register map does not move, and REG_CAPABILITIES says what is present.
+`ifdef A2P25_VARIANT_II
+`undef  A2_FEATURE_ENSONIQ
+`define A2_FEATURE_ENSONIQ        0
+`undef  A2_FEATURE_SHR
+`define A2_FEATURE_SHR            0
+`undef  A2_INSTR_STATS
+`define A2_INSTR_STATS            0
+`ifndef A2P25_II_DROP_ONLY           // trial step A: removals only
+`undef  A2_FEATURE_SUPERSPRITE
+`define A2_FEATURE_SUPERSPRITE    1
+`undef  A2_FEATURE_VIDEX
+`define A2_FEATURE_VIDEX          1
+`undef  A2_FEATURE_U2_BUF_PSRAM
+`define A2_FEATURE_U2_BUF_PSRAM   1
+`endif
+`ifdef A2P25_II_TRIAL_NO_UTHERNET     // fit experiment only (BSRAM): not a shipping configuration
+`undef  A2_FEATURE_UTHERNET2
+`define A2_FEATURE_UTHERNET2      0
+`endif
+`endif
 
 `ifdef A2_PROFILE_RELEASE
 // Release overrides go here (undef + redefine). Empty: release == dev today.

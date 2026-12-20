@@ -246,7 +246,14 @@ module aux_channel #(
     // like write-once because its CR passed on the first poll. Kept as an
     // opt-in experiment knob ONLY. Default 0 = spec-faithful per-iteration
     // writes.
-    parameter LANE_SET_WOC = 0
+    parameter LANE_SET_WOC = 0,
+    // Management clock = 100 MHz >> MGMT_DIV_LOG2 (0 or 1). AUX is a
+    // 1 Mbit/s bus and nothing in this ladder needs a 10 ns answer; on a
+    // full device its paths were mostly wire and the clk100 floor of every
+    // roll (a2p25, 2026-12-09). Every *_CLKS parameter and every comment
+    // below stays in 100 MHz cycles; the DL shifts scale them where they
+    // are used. 0 = every constant exactly as before.
+    parameter MGMT_DIV_LOG2 = 0
 )(
         input        clk,
         // ready-to-send TRAINING_LANEx_SET values from afe_adjust_seq,
@@ -437,9 +444,16 @@ module aux_channel #(
     reg  [7:0]  ns_b, ns_c;
     reg         retry_now;
     initial begin gate_fail_evt = 1'b0; status_seq = 4'd0; end
+    localparam integer DL = MGMT_DIV_LOG2;
+    function [31:0] dl_cnt(input [31:0] n_minus_1);   // reload value N-1 -> (N >> DL) - 1
+        dl_cnt = ((n_minus_1 + 32'd1) >> DL) - 32'd1;
+    endfunction
     reg  [28:0] retry_count;
     reg         retry_zero_r = 1'b0;      // == (retry_count == 0); initial 0x200
-    localparam [28:0] RETRY_RELOAD = (BLIND_SINK != 0) ? 29'd399999999 : RETRY_WATCHDOG_CLKS;
+    localparam [28:0] RETRY_RELOAD = (BLIND_SINK != 0) ? 29'(dl_cnt(32'd399999999)) : 29'(dl_cnt({3'd0, RETRY_WATCHDOG_CLKS}));
+    localparam [26:0] LC_RELOAD     = 27'(dl_cnt({5'd0, LINK_CHECK_CLKS}));
+    localparam [31:0] WEDGE_PL      = WEDGE_PRELOAD >> DL;
+    localparam integer WEDGE_B      = WEDGE_BIT - DL;
     reg         link_check_now;
     reg [26:0]  link_check_count;
     reg         lc_zero_r = 1'b0;         // == (link_check_count == 0); initial 0x200
@@ -457,7 +471,16 @@ module aux_channel #(
     // the 7-bit compare out of the FSM's advance condition (-1.2 ns at
     // clk100 when it was combinational, a2p25 10-12).
     reg         is_align_wait_r   = 1'b0;   // state is align_wait0-3
-    reg  [23:0] eq_dwell_cycles_r = 24'd10000;
+    reg  [23:0] eq_dwell_cycles_r = 24'd10000 >> DL;
+    // The x10000 is shifts and adds on a registered copy of the multiplier
+    // (10000 = 2^13 + 2^10 + 2^9 + 2^8 + 2^4). Written as a product it became
+    // a DSP multiplier: one fixed cell on the device's DSP row in the middle
+    // of the clk100 ladder (the train_interval -> eq_dwell_cycles path was
+    // the worst clk100 path on the a2p25, 2026-12-09). The extra register is
+    // exact for the same reason as the one below: the multiplier only
+    // changes at the capability read.
+    reg  [5:0]  eq_mult_r = 6'd1;
+    wire [23:0] eq_mult_x_w = {18'd0, eq_mult_r};
     reg         eq_dwell_done_r   = 1'b0;   // blind_dwell reached the threshold
     // wait-advance pre-decodes (see the advance site for the exactness
     // argument): state / expected are stable for thousands of cycles
@@ -470,7 +493,9 @@ module aux_channel #(
     always @(posedge clk) begin
         is_align_wait_r   <= (state == align_wait0 || state == align_wait1 ||
                               state == align_wait2 || state == align_wait3);
-        eq_dwell_cycles_r <= {eq_mult_w, 4'd0} * 24'd625;   // mult x 10000 cycles (100 us @ 100 MHz)
+        eq_mult_r         <= eq_mult_w;
+        eq_dwell_cycles_r <= (eq_mult_x_w << (13-DL)) + (eq_mult_x_w << (10-DL)) + (eq_mult_x_w << (9-DL)) +
+                             (eq_mult_x_w << (8-DL)) + (eq_mult_x_w << (4-DL));   // mult x 10000 cycles (100 us @ 100 MHz)
         eq_dwell_done_r   <= (blind_dwell >= eq_dwell_cycles_r);
         adv_ok_r <= (expected == 8'h00) &&
                     state != presence_wait && state != defer_wait && state != train_wait &&
@@ -684,7 +709,7 @@ module aux_channel #(
 `define SET_STATE(v) begin state <= (v); inest_r <= inest_f(v); st_err_r <= ((v) == error); st_rst_r <= ((v) == reset); st_ls_r <= laneset_f(v); end
     wire in_established_set = inest_r;
     wire obs_active = (LINK_CHECK == 2) ||
-                      ((GATE_GRACE != 0) && (obs_timer < GATE_GRACE_CLKS));
+                      ((GATE_GRACE != 0) && (obs_timer < (GATE_GRACE_CLKS >> DL)));
     wire obs_mode   = (LINK_CHECK == 2) && in_established_set;
     reg [15:0] ob_chk = 16'd0, ob_short = 16'd0, ob_nack = 16'd0,
                ob_defer = 16'd0, ob_tmo = 16'd0, ob_gate = 16'd0;
@@ -802,7 +827,8 @@ dp_aux_messages #(.LINK_RATE_MBPS(LINK_RATE_MBPS)) i_aux_messages(
 aux_interface #(
            // Blind mode: replies never come; don't hold `busy` 20 ms per
            // transaction (sim-caught watchdog collision). 799 ticks = 400 us.
-           .REPLY_TIMEOUT_TICKS(BLIND_SINK != 0 ? 16'd799 : 16'd39999)
+           .REPLY_TIMEOUT_TICKS(BLIND_SINK != 0 ? 16'd799 : 16'd39999),
+           .MGMT_DIV_LOG2(MGMT_DIV_LOG2)
        ) i_aux_interface(
            .clk         (clk),
            .debug_pmod  (debug_rx),   // {sync hits, rx bytes}
@@ -1389,7 +1415,7 @@ always @(posedge clk) begin
     if(state == next_state) begin
         count_100us <= count_100us - 1;
     end else begin
-        count_100us <= 15'd9999;                                        
+        count_100us <= (15'd10000 >> DL) - 15'd1;                                        
         if(reset_addr_on_change == 1'b1 && !afe_hold) begin
             aux_addr_i <= 8'h0;
         end                                       
@@ -1435,15 +1461,15 @@ always @(posedge clk) begin
     // themselves stay live.
     if(state == next_state && (
          (count_100us[14] == 1'b1 && adv_ok_r &&
-          (POLITE_ATTACH == 0 || !adv_cr_r || blind_dwell[15] == 1'b1)) ||
+          (POLITE_ATTACH == 0 || !adv_cr_r || blind_dwell[15-DL] == 1'b1)) ||
          // presence_wait: ~21 ms between sink-count re-reads while the
          // branch reports no sink (blind_dwell counts cycles-in-state)
-         (adv_pw_r && blind_dwell[21] == 1'b1) ||
+         (adv_pw_r && blind_dwell[21-DL] == 1'b1) ||
          // defer_wait: ~650 us before re-sending a DEFERred request (the
          // hub ACKs the Mac's EDID reads on the 3rd try at this pacing)
-         (adv_dw_r && blind_dwell[16] == 1'b1) ||
+         (adv_dw_r && blind_dwell[16-DL] == 1'b1) ||
          // train_wait: same ~650 us pace before retrying a failed training read
-         (adv_tw_r && blind_dwell[16] == 1'b1) ||
+         (adv_tw_r && blind_dwell[16-DL] == 1'b1) ||
          // align_wait0-3: EQ dwell = eq_mult_w x 100 us per state (the
          // sink's TRAINING_AUX_RD_INTERVAL from DPCD 0x00E, or the
          // EQ_WAIT_MULT floor)
@@ -1470,7 +1496,7 @@ always @(posedge clk) begin
         bd_hi       <= 8'd0;
         bd_lo_max_r <= 1'b0;
     end
-    if(BLIND_SINK != 0 && channel_busy == 1'b0 && blind_dwell[23] == 1'b1) begin
+    if(BLIND_SINK != 0 && channel_busy == 1'b0 && blind_dwell[23-DL] == 1'b1) begin
         ns_a_v = 1'b1;                     // -> state_on_success
     end
             
@@ -1864,8 +1890,8 @@ always @(posedge clk) begin
     if(lc_zero_r) begin
         link_check_now   <= 1'b1;
         // PPS actually became a 2Hz pulse....
-        link_check_count <= LINK_CHECK_CLKS;
-        lc_zero_r        <= (LINK_CHECK_CLKS == 27'd0);
+        link_check_count <= LC_RELOAD;
+        lc_zero_r        <= (LC_RELOAD == 27'd0);
     end else begin
         link_check_now   <= 1'b0;
         link_check_count <= link_check_count - 1;
@@ -1880,12 +1906,12 @@ always @(posedge clk) begin
     //-----------------------------------------------------------
     if (!in_established_set ||
         dbg_sink_status[1:0] != 2'b00 || !r204_q[7]) begin
-        wedge_lo       <= WEDGE_PRELOAD[15:0];
-        wedge_hi       <= WEDGE_PRELOAD[31:16];
-        wedge_lo_max_r <= (WEDGE_PRELOAD[15:0] == 16'hFFFF);
+        wedge_lo       <= WEDGE_PL[15:0];
+        wedge_hi       <= WEDGE_PL[31:16];
+        wedge_lo_max_r <= (WEDGE_PL[15:0] == 16'hFFFF);
         if (dbg_sink_status[1:0] != 2'b00)
             wedge_suspect <= 1'b0;         // streaming again: stand down
-    end else if (wedge_timer[WEDGE_BIT]) begin
+    end else if (wedge_timer[WEDGE_B]) begin
         wedge_suspect <= 1'b1;
     end else begin
         wedge_lo       <= wedge_lo + 16'd1;
@@ -1907,7 +1933,7 @@ always @(posedge clk) begin
     end else if (!in_established_set) begin
         kick_timer <= 30'd0;             // timer runs only while established
     end else if (GATE_KICK != 0 && BLIND_SINK == 0 && kick_cnt != KICK_CAP) begin
-        if (kick_timer >= KICK_CLKS) begin
+        if (kick_timer >= (KICK_CLKS >> DL)) begin
             kick_timer <= 30'd0;
             kick_cnt   <= kick_cnt + 3'd1;
             if (dbg_kick_sat != 4'hF)

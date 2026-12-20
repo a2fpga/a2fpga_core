@@ -9,9 +9,9 @@
  *     byte of each character is at the even address, the aux byte (the extra
  *     column of 80-column text) at the odd one. This is the Enhanced's SDRAM
  *     page (0x020800 + (0x50 * (y >> 3)) + ((y & 7) << 8) + (x << 1)) without
- *     the base. The PSRAM-spine cores show it through the Apple II renderer
- *     as video bank 1; the DDR3 cores and the a2p25 paint it with the OSD
- *     overlay. Firmware and gateware must agree: a core from before
+ *     the base. The PSRAM-spine cores and the a2p25 show it through the
+ *     Apple II renderer as video bank 1; the DDR3 cores paint it with the
+ *     OSD overlay. Firmware and gateware must agree: a core from before
  *     2026-11-30 expects the old linear y*40+x layout.
  *
  *   - The space is write-only from the ESP32 side, so the whole page is
@@ -109,6 +109,17 @@ static void write_page(void)
 void fpga_screen_begin_frame(void)
 {
     s_batch = true;
+}
+
+/* The FPGA was reloaded (RECONFIG, JTAG reload, a new bitstream): its OSD
+ * page is back at the power-up contents (zeros = inverse '@'), so s_sent no
+ * longer describes it. The next frame or clear sends the whole page. Without
+ * this the diff in end_frame() never resent the cells that had not changed
+ * since: the console's unused last column and bottom row stayed inverse '@'
+ * (2026-12-08). */
+void fpga_screen_invalidate(void)
+{
+    s_sent_valid = false;
 }
 
 void fpga_screen_end_frame(void)

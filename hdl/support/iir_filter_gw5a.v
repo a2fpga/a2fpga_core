@@ -118,18 +118,52 @@ wire signed [11:0] vb_0 = {1'b0, vcoeff[10:0]};
 // pins them by these names; an inferred `*` gets a synthesizer-generated name
 // (q_h0_0_s0 in 1.9.12, something else in 1.9.11.03) and the constraint breaks.
 wire signed [23:0] q_h3, q_h2, q_h1, q_h0, q_l3, q_l2, q_l1, q_l0;
-MULT12X12 #(.AREG_CLK("BYPASS"), .BREG_CLK("BYPASS"), .PREG_CLK("BYPASS"), .OREG_CLK("BYPASS"))
-	m_q_h3 (.DOUT(q_h3), .A(ia_h), .B(vb_3), .CLK(2'b00), .CE(2'b00), .RESET(2'b00));
-MULT12X12 #(.AREG_CLK("BYPASS"), .BREG_CLK("BYPASS"), .PREG_CLK("BYPASS"), .OREG_CLK("BYPASS"))
-	m_q_h2 (.DOUT(q_h2), .A(ia_h), .B(vb_2), .CLK(2'b00), .CE(2'b00), .RESET(2'b00));
+// The two upper pieces of the gain are tiny for a low-pass this narrow: when
+// the gain is known at build time, a piece that is the constant 0 or 1 needs
+// no multiplier (0, or the operand itself). As explicit primitives those
+// cells would stay: two DSP blocks and their adders, stretching the filter
+// further along the device's single DSP row. The gain is known with
+// parameter coefficients, or when the board defines IIR_CX_FIXED, the value
+// it also drives on the cx port (audio_out passes coefficients by port).
+`ifdef IIR_CX_FIXED
+localparam        CX_KNOWN = 1;
+localparam [39:0] CX_VALUE = `IIR_CX_FIXED;
+`else
+localparam        CX_KNOWN = use_params;
+localparam [39:0] CX_VALUE = pcoeff_x;
+`endif
+localparam [11:0] PB_3 = {{5{CX_VALUE[39]}}, CX_VALUE[39:33]};
+localparam [11:0] PB_2 = {1'b0, CX_VALUE[32:22]};
+generate
+if (CX_KNOWN && PB_3 == 12'd0) begin : g_q3_zero
+	assign q_h3 = 24'sd0;
+	assign q_l3 = 24'sd0;
+end else if (CX_KNOWN && PB_3 == 12'd1) begin : g_q3_one
+	assign q_h3 = {{12{ia_h[11]}}, ia_h};
+	assign q_l3 = {{12{ia_l[11]}}, ia_l};
+end else begin : g_q3
+	MULT12X12 #(.AREG_CLK("BYPASS"), .BREG_CLK("BYPASS"), .PREG_CLK("BYPASS"), .OREG_CLK("BYPASS"))
+		m_q_h3 (.DOUT(q_h3), .A(ia_h), .B(vb_3), .CLK(2'b00), .CE(2'b00), .RESET(2'b00));
+	MULT12X12 #(.AREG_CLK("BYPASS"), .BREG_CLK("BYPASS"), .PREG_CLK("BYPASS"), .OREG_CLK("BYPASS"))
+		m_q_l3 (.DOUT(q_l3), .A(ia_l), .B(vb_3), .CLK(2'b00), .CE(2'b00), .RESET(2'b00));
+end
+if (CX_KNOWN && PB_2 == 12'd0) begin : g_q2_zero
+	assign q_h2 = 24'sd0;
+	assign q_l2 = 24'sd0;
+end else if (CX_KNOWN && PB_2 == 12'd1) begin : g_q2_one
+	assign q_h2 = {{12{ia_h[11]}}, ia_h};
+	assign q_l2 = {{12{ia_l[11]}}, ia_l};
+end else begin : g_q2
+	MULT12X12 #(.AREG_CLK("BYPASS"), .BREG_CLK("BYPASS"), .PREG_CLK("BYPASS"), .OREG_CLK("BYPASS"))
+		m_q_h2 (.DOUT(q_h2), .A(ia_h), .B(vb_2), .CLK(2'b00), .CE(2'b00), .RESET(2'b00));
+	MULT12X12 #(.AREG_CLK("BYPASS"), .BREG_CLK("BYPASS"), .PREG_CLK("BYPASS"), .OREG_CLK("BYPASS"))
+		m_q_l2 (.DOUT(q_l2), .A(ia_l), .B(vb_2), .CLK(2'b00), .CE(2'b00), .RESET(2'b00));
+end
+endgenerate
 MULT12X12 #(.AREG_CLK("BYPASS"), .BREG_CLK("BYPASS"), .PREG_CLK("BYPASS"), .OREG_CLK("BYPASS"))
 	m_q_h1 (.DOUT(q_h1), .A(ia_h), .B(vb_1), .CLK(2'b00), .CE(2'b00), .RESET(2'b00));
 MULT12X12 #(.AREG_CLK("BYPASS"), .BREG_CLK("BYPASS"), .PREG_CLK("BYPASS"), .OREG_CLK("BYPASS"))
 	m_q_h0 (.DOUT(q_h0), .A(ia_h), .B(vb_0), .CLK(2'b00), .CE(2'b00), .RESET(2'b00));
-MULT12X12 #(.AREG_CLK("BYPASS"), .BREG_CLK("BYPASS"), .PREG_CLK("BYPASS"), .OREG_CLK("BYPASS"))
-	m_q_l3 (.DOUT(q_l3), .A(ia_l), .B(vb_3), .CLK(2'b00), .CE(2'b00), .RESET(2'b00));
-MULT12X12 #(.AREG_CLK("BYPASS"), .BREG_CLK("BYPASS"), .PREG_CLK("BYPASS"), .OREG_CLK("BYPASS"))
-	m_q_l2 (.DOUT(q_l2), .A(ia_l), .B(vb_2), .CLK(2'b00), .CE(2'b00), .RESET(2'b00));
 MULT12X12 #(.AREG_CLK("BYPASS"), .BREG_CLK("BYPASS"), .PREG_CLK("BYPASS"), .OREG_CLK("BYPASS"))
 	m_q_l1 (.DOUT(q_l1), .A(ia_l), .B(vb_1), .CLK(2'b00), .CE(2'b00), .RESET(2'b00));
 MULT12X12 #(.AREG_CLK("BYPASS"), .BREG_CLK("BYPASS"), .PREG_CLK("BYPASS"), .OREG_CLK("BYPASS"))

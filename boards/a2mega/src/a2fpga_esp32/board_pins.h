@@ -159,8 +159,9 @@
 // (IO37) and a dedicated UART0 link to the FPGA (TXD0 -> ball G2, RXD0 <-
 // ball G1). The OPI bus, INT_N, RECONFIG_N, JTAG and the /RES drive are
 // unchanged. NOT YET RUN ON HARDWARE (pin map from the ordered netlist).
-// The external PHY is not driven by this firmware yet: its pins are only
-// named here and left as inputs (USB_PHY_OE_N has a 10k pull-up).
+// The external PHY carries the OTG host only when SETTINGS -> USB HOST PORT
+// is VIDEO PORT (usbhost.cpp engage_host_mode(true)); otherwise its pins
+// stay inputs (USB_PHY_OE_N has a 10k pull-up).
 #define A2MEGA_HAS_SD       0
 #define A2MEGA_HAS_USBC_PD  1
 #define A2MEGA_HAS_DP130    1   // SN75DP130 redriver on the shared I2C bus
@@ -195,7 +196,7 @@
 #define PIN_I2C_SDA     6
 #define PIN_FUSB_INT    8   // FUSB302B INT_N, open-drain, 10k pull-up
 #define PIN_VBUS_SRC_EN 9   // TPS2553 EN
-// TUSB1106 full-speed USB PHY on the DP receptacle (not driven yet)
+// TUSB1106 full-speed USB PHY on the DP receptacle (OTG host, see above)
 #define PIN_USB_PHY_OE_N   1
 #define PIN_USB_PHY_VP     2
 #define PIN_USB_PHY_VM     3
@@ -203,7 +204,7 @@
 #define PIN_USB_PHY_VMO    5
 #define PIN_USB_PHY_SPEED 34
 #define PIN_USB_PHY_RCV   35
-#define PIN_WS2812        37   // D6, powered from +5V
+#define PIN_WS2812        37   // D6, powered from +5V: status LED (status_led_poll in the .ino)
 #else
 #define PIN_I2C_SCL     4
 #define PIN_I2C_SDA     3   // IO3 = JTAG-source strap, only read if the

@@ -20,6 +20,11 @@
 `define A2_FEATURE_HDD            1
 `define A2_FEATURE_ENSONIQ        1
 // SUPERSPRITE / MOCKINGBOARD / SUPERSERIAL: dp_test_die_pkg::FEATURE_* (60B vs 138B)
+// Audio output filter (audio_out ahead of the CDC): set to 1 by a core's
+// defines file (a2mega_60b_defines.v); off elsewhere until it is ported there.
+`ifndef A2_FEATURE_AUDIO_FILTER
+`define A2_FEATURE_AUDIO_FILTER   0
+`endif
 
 // ---- instrumentation ----
 `define A2_INSTR_DEBUG_OVERLAY    1   // DebugOverlay in the clk_pix chain (OUT_PIPE stage; see framebuffer H_TRIGGER_LEAD before removing)

@@ -142,6 +142,12 @@ module dp_transmitter #(
     parameter        ECHO_SINK_ADJUST = 0,
     parameter        WEDGE_BIT = 30,
     parameter [31:0] WEDGE_PRELOAD = 32'h1000_0000,
+    // clk100 is really 100 MHz >> MGMT_DIV_LOG2 (0 or 1): see auxch/aux_channel.v.
+    // The *_CLKS parameters above stay in 100 MHz cycles either way.
+    // Fine with ENABLE_AFE_ADJUST: afe_adjust_seq and the bank's DRP engine
+    // have no absolute timers on this clock, only toggle/level handshakes
+    // to drp_clk (the bank scales its two boot timers itself).
+    parameter        MGMT_DIV_LOG2 = 0,
     parameter int BIT_WIDTH  = $clog2(H_TOTAL),
     parameter int BIT_HEIGHT = $clog2(V_TOTAL)
 )(
@@ -730,7 +736,7 @@ module dp_transmitter #(
     assign afe_phy_reinit = ~serdes_status[5] | ~serdes_status[2] | wdog_replay_req;
 
 
-    channel_management #(.LINK_RATE_MBPS(LINK_RATE_MBPS),
+    channel_management #(.MGMT_DIV_LOG2(MGMT_DIV_LOG2), .LINK_RATE_MBPS(LINK_RATE_MBPS),
                          .BLIND_SINK(BLIND_SINK),
                          .HPD_DISCONNECT_RESETS(HPD_DISCONNECT_RESETS),
                          .AFE_ADJUST(ENABLE_AFE_ADJUST),
@@ -837,10 +843,10 @@ module dp_transmitter #(
     // precisely the same cycle "timer >= K" did; the ms counter saturates
     // (the old counter wrapped after 21 s, only reachable with the retry
     // budget exhausted, where nothing fires either way).
-    localparam int WDOG_MS_CYCLES = 100_000;
-    localparam int WDOG_GRACE_MS  = WDOG_GRACE / WDOG_MS_CYCLES;   // 8000
-    localparam int WDOG_PULSE_MS  = WDOG_PULSE / WDOG_MS_CYCLES;   // 2
-    localparam int WDOG_RTIME_MS  = WDOG_RTIME / WDOG_MS_CYCLES;   // 50
+    localparam int WDOG_MS_CYCLES = 100_000 >> MGMT_DIV_LOG2;      // clocks per ms
+    localparam int WDOG_GRACE_MS  = WDOG_GRACE / 100_000;   // 8000
+    localparam int WDOG_PULSE_MS  = WDOG_PULSE / 100_000;   // 2
+    localparam int WDOG_RTIME_MS  = WDOG_RTIME / 100_000;   // 50
     logic [16:0] wdog_pre = 17'd0;
     logic [13:0] wdog_ms  = 14'd0;
     logic [1:0]  wdog_st = 2'd0;  // 0 idle, 1 pulse1, 2 replay, 3 pulse2
@@ -945,7 +951,7 @@ module dp_transmitter #(
     assign debug_wrusewd = 10'd0;
     assign afe_drp_clk = clk100; assign afe_drp_gnt = afe_drp_req; assign afe_drp_ready = 1'b1;
 `elsif DP_VENDOR_GOWIN
-    transceiver_bank_gowin #(.TX_PROBE(TX_PROBE),
+    transceiver_bank_gowin #(.TX_PROBE(TX_PROBE), .MGMT_DIV_LOG2(MGMT_DIV_LOG2),
                              // dump idx 24-29 read the die's own AFE
                              // registers, logical lane order
                              .AFE_DUMP_BASE0(AFE_LANE_BASE0),

@@ -145,6 +145,72 @@ bool usb_was_connected = false;
 static bool sd_mounted = false;
 static bool subsystems_up = false;
 
+// FPGA link health for the status LED, from the 250 ms slot-power read in
+// loop(): when the core last answered with a valid power register.
+static uint32_t s_fpga_seen_ms = 0;
+static bool     s_fpga_seen    = false;
+static bool     s_slot_powered = false;
+
+#ifdef PIN_WS2812
+// ---------------------------------------------------------------------------
+// Status LED (a2p25 displayport2 D6, WS2812B-2020 on IO37). The colours
+// follow the a2n20v2-Enhanced's mcu_status_led.sv, with the roles turned
+// round: there the FPGA drives the LED and watches the MCU, here the ESP32
+// drives it and watches the FPGA.
+//   blue          ESP32 up, the FPGA has not answered yet
+//   cyan          dp_test / PSRAM-test firmware mode (no OSPI link by design)
+//   yellow        FPGA up, looking for storage (Apple II held in reset)
+//   green         running: Apple II released; dim when the slot is unpowered
+//   magenta       FPGA flash / reload or MCU firmware install in progress
+//   white         update file verified, waiting for confirm; install done
+//   red           update check or install failed
+//   blinking red  the FPGA answered once and has been silent for > 10 s
+// A dead ESP32 cannot show anything new: the LED keeps its last colour (or
+// stays off after a power-up), and LED0's 1 Hz heartbeat stops.
+// ---------------------------------------------------------------------------
+#define STATUS_LED_LEVEL   0x30      // the Enhanced's brightness
+#define STATUS_LED_DIM     0x08
+#define STATUS_LED_STALE_MS 10000
+
+static void status_led_poll(void)
+{
+    static uint32_t last_ms = 0, last_rgb = 0xFFFFFFFF, last_write = 0;
+    const uint32_t now = millis();
+    if (now - last_ms < 100) return;
+    last_ms = now;
+
+    const uint8_t L = STATUS_LED_LEVEL;
+    uint8_t r = 0, g = 0, b = L;                            // blue
+#if A2_IS_A2P25 && A2P25_DP_TEST
+    r = 0; g = L; b = L;                                    // cyan
+#else
+    const fwu_state_t fw = fwupdate_state();
+    const fpu_state_t fp = fpgaupdate_state();
+    if (fw == FWU_ERROR || fp == FPU_ERROR) {
+        r = L; g = 0; b = 0;                                // red
+    } else if (fw == FWU_DONE || fw == FWU_READY || fp == FPU_READY) {
+        r = L; g = L; b = L;                                // white
+    } else if (fw == FWU_INSTALL_REQ || fw == FWU_INSTALLING || fp == FPU_INSTALL_REQ ||
+               (subsystems_up && disk_quiesced())) {
+        r = L; g = 0; b = L;                                // magenta
+    } else if (s_fpga_seen && now - s_fpga_seen_ms > STATUS_LED_STALE_MS) {
+        r = ((now / 600) & 1) ? L : 0; g = 0; b = 0;        // blinking red
+    } else if (!subsystems_up || !s_fpga_seen) {
+        r = 0; g = 0; b = L;                                // blue
+    } else if (!disk_a2_released() || disk_remount_pending()) {
+        r = L; g = L; b = 0;                                // yellow
+    } else {
+        r = 0; g = s_slot_powered ? L : STATUS_LED_DIM; b = 0;   // green
+    }
+#endif
+    const uint32_t rgb = ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
+    if (rgb == last_rgb && now - last_write < 1000) return; // refresh once a second
+    last_rgb = rgb;
+    last_write = now;
+    rgbLedWrite(PIN_WS2812, r, g, b);
+}
+#endif
+
 // The TCP servers (FTP, telnet console, port-2323 bitstream streaming) bind
 // to every interface, so they start once, when the first uplink brings up
 // the IP stack: WiFi at init, or a USB-Ethernet adapter getting a lease
@@ -681,7 +747,14 @@ static void cmd_process(String cmd) {
             free(buf);
         }
 
-    } else if (cmd == "usb") {
+    } else if (cmd == "usb" || cmd.startsWith("usb port")) {
+        if (cmd.startsWith("usb port ")) {
+            String a = cmd.substring(9); a.trim();
+            int m = a == "auto" ? 0 : a == "usb1" ? 1 : a == "video" ? 2 : -1;
+            Serial.println(m < 0 ? "usb port auto|usb1|video" :
+                           usbhost_set_port((uint8_t)m) ? "usb: host port saved, applies at the next boot"
+                                                        : "usb: not available on this board, or NVS save FAILED");
+        }
         usbhost_console([](void *, const char *line) { Serial.println(line); }, nullptr);
 
     } else if (cmd == "ble" || cmd.startsWith("ble ")) {
@@ -1451,6 +1524,10 @@ void loop() {
     }
 #endif
 
+#ifdef PIN_WS2812
+    status_led_poll();
+#endif
+
 #if PIN_LED0 >= 0
     // LED0 heartbeat (1 Hz): the ESP32 firmware is alive.
     {
@@ -1485,6 +1562,9 @@ void loop() {
             // A2PWR_VALID: during a flash/stream the link reads junk (0xFF or
             // reserved bits set) — the tee once logged a spurious CLOCK RUNNING.
             if (rr == ESP_OK && A2PWR_VALID(pw)) {
+                s_fpga_seen_ms = millis();
+                s_fpga_seen    = true;
+                s_slot_powered = (pw & A2PWR_BUS_PWR) != 0;
                 uint8_t cur = pw & (A2PWR_BUS_PWR | A2PWR_A2_ALIVE);
                 if (cur != pw_prev) {
                     osd_log("A2: SLOT POWER %s, CLOCK %s",

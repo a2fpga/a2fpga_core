@@ -152,6 +152,13 @@ module sound_glu #(
     reg glu_mem_wr_r;
     reg [3:0] glu_mem_byte_en_r;
 
+    // Declared BEFORE the generate that assigns them: Gowin turns a name
+    // assigned inside a generate block ahead of its declaration into an
+    // implicit wire local to that block, leaving the module-level net (the
+    // DOC word-cache invalidate below) undriven. Found 2026-12-10.
+    wire       glu_wq_pop_w;       // a queued sound-RAM write left for memory (cache invalidate)
+    wire [13:0] glu_wq_pop_waddr_w;  // ... its word address (sound-RAM relative)
+
     // GLU mem_if driven to DDR3 when USE_BSRAM=0, idle when USE_BSRAM=1
     generate
         if (USE_BSRAM) begin : gen_glu_idle
@@ -320,8 +327,6 @@ module sound_glu #(
     reg wave_data_ready_r;
     wire [7:0] doc_filter_late_w;  // gen_doc_ext: superseded responses discarded
     wire [15:0] doc_cache_hits_w, doc_cache_miss_w;  // gen_doc_ext word cache (free-running)
-    wire       glu_wq_pop_w;       // a queued sound-RAM write left for memory (cache invalidate)
-    wire [13:0] glu_wq_pop_waddr_w;  // ... its word address (sound-RAM relative)
 
     generate
         if (USE_BSRAM) begin : gen_doc_bsram
