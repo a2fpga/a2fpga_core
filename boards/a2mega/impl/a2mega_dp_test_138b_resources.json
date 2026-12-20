@@ -2,15 +2,15 @@
 "board": "a2mega",
 "modules": {
 "a2mega_dp_test_top": {
-"alu": 194,
+"alu": 193,
 "bsram": 0,
 "dsp": 0,
-"lut": 1291,
-"reg": 1030,
+"lut": 1314,
+"reg": 1028,
 "rom16": 0,
 "ssram": 0
 },
-"a2mega_dp_test_top/e0": {
+"a2mega_dp_test_top/g_chain.e0": {
 "alu": 0,
 "bsram": 0,
 "dsp": 0,
@@ -23,7 +23,7 @@
 "alu": 0,
 "bsram": 0,
 "dsp": 0,
-"lut": 36,
+"lut": 38,
 "reg": 39,
 "rom16": 0,
 "ssram": 0
@@ -32,7 +32,7 @@
 "alu": 0,
 "bsram": 0,
 "dsp": 0,
-"lut": 37,
+"lut": 38,
 "reg": 40,
 "rom16": 0,
 "ssram": 0
@@ -41,7 +41,7 @@
 "alu": 0,
 "bsram": 0,
 "dsp": 0,
-"lut": 73,
+"lut": 75,
 "reg": 41,
 "rom16": 0,
 "ssram": 0
@@ -50,7 +50,7 @@
 "alu": 8,
 "bsram": 0,
 "dsp": 0,
-"lut": 117,
+"lut": 115,
 "reg": 101,
 "rom16": 0,
 "ssram": 0
@@ -65,11 +65,11 @@
 "ssram": 0
 },
 "a2mega_dp_test_top/i_aux_channel": {
-"alu": 94,
+"alu": 129,
 "bsram": 0,
-"dsp": 1,
-"lut": 770,
-"reg": 536,
+"dsp": 0,
+"lut": 787,
+"reg": 529,
 "rom16": 0,
 "ssram": 0
 },
@@ -86,7 +86,7 @@
 "alu": 0,
 "bsram": 0,
 "dsp": 0,
-"lut": 128,
+"lut": 131,
 "reg": 83,
 "rom16": 0,
 "ssram": 0
@@ -95,7 +95,7 @@
 "alu": 0,
 "bsram": 0,
 "dsp": 0,
-"lut": 19,
+"lut": 18,
 "reg": 11,
 "rom16": 0,
 "ssram": 0
@@ -113,8 +113,8 @@
 "alu": 0,
 "bsram": 0,
 "dsp": 0,
-"lut": 62,
-"reg": 128,
+"lut": 60,
+"reg": 110,
 "rom16": 0,
 "ssram": 0
 },
@@ -122,7 +122,7 @@
 "alu": 0,
 "bsram": 0,
 "dsp": 0,
-"lut": 90,
+"lut": 88,
 "reg": 42,
 "rom16": 0,
 "ssram": 0
@@ -131,7 +131,7 @@
 "alu": 0,
 "bsram": 0,
 "dsp": 0,
-"lut": 7,
+"lut": 9,
 "reg": 11,
 "rom16": 0,
 "ssram": 0
@@ -167,8 +167,8 @@
 "alu": 0,
 "bsram": 0,
 "dsp": 0,
-"lut": 48,
-"reg": 24,
+"lut": 47,
+"reg": 21,
 "rom16": 0,
 "ssram": 0
 },
@@ -176,7 +176,7 @@
 "alu": 16,
 "bsram": 0,
 "dsp": 0,
-"lut": 81,
+"lut": 83,
 "reg": 77,
 "rom16": 0,
 "ssram": 0
@@ -194,8 +194,8 @@
 "alu": 0,
 "bsram": 0,
 "dsp": 0,
-"lut": 57,
-"reg": 50,
+"lut": 55,
+"reg": 48,
 "rom16": 0,
 "ssram": 0
 },
@@ -217,21 +217,12 @@
 "rom16": 0,
 "ssram": 0
 },
-"a2mega_dp_test_top/i_mgmt_pll": {
-"alu": 0,
-"bsram": 0,
-"dsp": 0,
-"lut": 0,
-"reg": 0,
-"rom16": 0,
-"ssram": 0
-},
 "a2mega_dp_test_top/i_pixel_cdc_fifo": {
 "alu": 64,
 "bsram": 13,
 "dsp": 0,
-"lut": 118,
-"reg": 180,
+"lut": 169,
+"reg": 229,
 "rom16": 0,
 "ssram": 0
 },
@@ -248,7 +239,7 @@
 "alu": 0,
 "bsram": 0,
 "dsp": 0,
-"lut": 66,
+"lut": 67,
 "reg": 50,
 "rom16": 0,
 "ssram": 0
@@ -266,7 +257,7 @@
 "alu": 0,
 "bsram": 0,
 "dsp": 0,
-"lut": 701,
+"lut": 705,
 "reg": 439,
 "rom16": 0,
 "ssram": 0
@@ -281,11 +272,11 @@
 "ssram": 0
 },
 "a2mega_dp_test_top/i_transceiver_bank": {
-"alu": 33,
+"alu": 31,
 "bsram": 0,
 "dsp": 0,
-"lut": 248,
-"reg": 229,
+"lut": 247,
+"reg": 227,
 "rom16": 0,
 "ssram": 0
 },
@@ -293,7 +284,7 @@
 "alu": 0,
 "bsram": 2,
 "dsp": 0,
-"lut": 338,
+"lut": 339,
 "reg": 153,
 "rom16": 0,
 "ssram": 0
@@ -320,7 +311,7 @@
 "alu": 18,
 "bsram": 0,
 "dsp": 0,
-"lut": 53,
+"lut": 56,
 "reg": 43,
 "rom16": 0,
 "ssram": 0
@@ -341,19 +332,19 @@
 340
 ],
 "CLS": [
-4783,
+4777,
 69120
 ],
 "Logic": [
-6099,
+6170,
 138240
 ],
 "PLL": [
-2,
+1,
 12
 ],
 "Register": [
-4718,
+4693,
 139095
 ]
 },

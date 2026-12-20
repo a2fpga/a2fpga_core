@@ -6,6 +6,7 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "esp_log.h"
 
 static const char *TAG = "fpga_link";
@@ -37,6 +38,28 @@ bool fpga_link_init(void)
 }
 
 bool fpga_link_ok(void) { return s_ok; }
+
+// After a reload (RECONFIG, JTAG reload) the FPGA takes ~220 ms to configure
+// and answers register reads with bus junk until then: wait for the device ID
+// to read back, so that what follows (the OSD page, the volume registers) is
+// not written to a chip that is still loading. True at once on a live link.
+bool fpga_link_wait_ready(uint32_t timeout_ms)
+{
+    if (!s_ok)
+        return false;
+    for (uint32_t waited = 0; ; waited += 10) {
+        uint8_t id[4] = {0};
+        fpga_link_lock();
+        for (int i = 0; i < 4; i++)
+            a2spi_reg_read(A2REG_DEVICE_ID0 + i, &id[i]);
+        fpga_link_unlock();
+        if (id[0] == 'A' && id[1] == '2' && id[2] == 'F' && id[3] == 'P')
+            return true;
+        if (waited >= timeout_ms)
+            return false;
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
 
 uint8_t fpga_reg_read(uint8_t reg)
 {

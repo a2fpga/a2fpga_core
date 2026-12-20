@@ -97,11 +97,25 @@ module hyperram_ports #(
     localparam PORT_IDX_WIDTH = (NUM_PORTS > 1) ? $clog2(NUM_PORTS) : 1;
     localparam AW = PORT_ADDR_WIDTH;
 
+    // Per-port constants, selected by a mux over constant slices. Indexing
+    // the packed tables with a variable (TABLE[p*AW +: AW]) made
+    // GowinSynthesis build p*AW and p*5 as DSP multipliers: two fixed DSP
+    // cells in the arbiter's address path (2026-12-09).
     function automatic [AW-1:0] base_of(input integer p);
-        base_of = PORT_BASE_ADDR[p*AW +: AW];
+        integer k;
+        begin
+            base_of = '0;
+            for (k = 0; k < NUM_PORTS; k = k + 1)
+                if (p == k) base_of = PORT_BASE_ADDR[k*AW +: AW];
+        end
     endfunction
     function automatic [4:0] burst_of(input integer p);
-        burst_of = PORT_BURST_WORDS[p*5 +: 5];
+        integer k;
+        begin
+            burst_of = 5'd0;
+            for (k = 0; k < NUM_PORTS; k = k + 1)
+                if (p == k) burst_of = PORT_BURST_WORDS[k*5 +: 5];
+        end
     endfunction
 
     // ---------------------------------------------------------------------

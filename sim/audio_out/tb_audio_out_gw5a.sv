@@ -126,11 +126,21 @@ module tb_audio_out_gw5a;
         //    terms of the input product and random tap coefficients (the filter
         //    itself may be unstable; only the agreement matters)
         checking = 0; @(negedge clk);
+`ifdef IIR_CX_FIXED
+        // the filter under test is built for the fixed gain (its constant
+        // pieces folded, as on the a2p25): cx stays; the rest still varies
+        cy0 = $urandom(); cy1 = $urandom(); cy2 = $urandom();
+        cx0 = 8'h85; cx1 = 8'h03; cx2 = 8'h81;
+        @(negedge clk); checking = 1;
+        random_words(int'(CLK_P * 0.010));
+        cy0 = $urandom(); cy1 = $urandom(); cy2 = $urandom();
+`else
         cx = {4'b1011, 1'b1, 35'($urandom())}; cy0 = $urandom(); cy1 = $urandom(); cy2 = $urandom();
         cx0 = 8'h85; cx1 = 8'h03; cx2 = 8'h81;
         @(negedge clk); checking = 1;
         random_words(int'(CLK_P * 0.010));
         cx = {4'b0111, 1'b0, 35'($urandom())}; cy0 = $urandom(); cy1 = $urandom(); cy2 = $urandom();
+`endif
         random_words(int'(CLK_P * 0.010));
         $display("equality (hi-nibble / bit-35 / random cy): %0d cycles, %0d mismatches", checks, errors);
         checking = 0; @(negedge clk);

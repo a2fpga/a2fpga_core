@@ -46,6 +46,10 @@
 // polarity" without any DP protocol in the loop.
 module transceiver_bank_gowin #(
     parameter TX_PROBE = 0,
+    // mgmt_clk is 100 MHz >> MGMT_DIV_LOG2 (0 or 1). Only the two boot
+    // timers below count it; every crossing to drp_clk / tx_symbol_clk is a
+    // level or toggle handshake and does not care about the ratio.
+    parameter MGMT_DIV_LOG2 = 0,
     // AFE dump-readback bases (idx 24-29): per-die, LOGICAL lane order
     // (BASE0 = ML0's die-lane block) — threaded from the die pkg via
     // dp_transmitter so both dies read their own lanes
@@ -205,7 +209,7 @@ module transceiver_bank_gowin #(
             tx_running <= 2'b00;
         end else begin
             pma_rstn <= 1'b1;
-            if (seq_count[15])
+            if (seq_count[15 - MGMT_DIV_LOG2])
                 pcs_tx_rst <= 1'b0;      // ~330 us after powerup; ungated
             else
                 seq_count <= seq_count + 1'b1;
@@ -317,7 +321,7 @@ module transceiver_bank_gowin #(
     always @(posedge mgmt_clk) begin
         if (!por_n) begin
             por_settle <= por_settle + 19'd1;
-            if (por_settle[18])
+            if (por_settle[18 - MGMT_DIV_LOG2])
                 por_n <= 1'b1;                  // released for good
         end
     end

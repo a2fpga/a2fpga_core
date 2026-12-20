@@ -47,7 +47,12 @@
 
 module videx_card #(
     parameter bit [7:0] ID = 7,
-    parameter bit ENABLE = 1'b1
+    parameter bit ENABLE = 1'b1,
+    // 0: the 2 KB VRAM is a block RAM in this module (Tang Nano boards).
+    // 1: it lives in external PSRAM/HyperRAM behind the mem_* port
+    //    (hdl/videx/videx_vram_psram.sv) and costs no block RAM.
+    parameter bit VRAM_EXTERNAL = 1'b0,
+    parameter int MEM_ADDR_WIDTH = 21
 ) (
     a2bus_if.slave   a2bus_if,
     a2mem_if.slave   a2mem_if,
@@ -67,7 +72,20 @@ module videx_card #(
     input            gen_rd_i,          // generator VRAM read (has priority)
     input  [8:0]     gen_addr_i,        // 32-bit word address
     output [31:0]    gen_data_o,        // valid when gen_valid_o
-    output           gen_valid_o        // 2 clk after gen_rd_i
+    output           gen_valid_o,       // 2 clk after gen_rd_i (VRAM_EXTERNAL: when the word is there)
+
+    // VRAM_EXTERNAL memory port (client side; leave open otherwise)
+    output                      mem_rd_o,
+    output                      mem_wr_o,
+    output [MEM_ADDR_WIDTH-1:0] mem_addr_o,
+    output [31:0]               mem_data_o,
+    output [3:0]                mem_be_o,
+    input                       mem_available_i,
+    input                       mem_ready_i,
+    input  [31:0]               mem_q_i,
+    // VRAM_EXTERNAL: CPU reads of the VRAM whose word had not arrived by
+    // the end of phi0 (the CPU got the previous word). Saturates at 255.
+    output [7:0]                dbg_rb_late_o
 );
 
     // ------------------------------------------------------------------
@@ -206,57 +224,126 @@ module videx_card #(
     // CPU read is held for the whole of phi0, so a cycle lost to the
     // generator is simply retried on the next clock.
     wire cpu_vram_rd = rom_c8_active && a2bus_if.phi0 && vram_window && a2bus_if.rw_n;
-    wire        cpu_rd_go    = cpu_vram_rd && !gen_rd_i;
-    wire [8:0]  vram_rd_addr = gen_rd_i ? gen_addr_i : vram_addr[10:2];
-    wire        vram_rd_en   = gen_rd_i || cpu_vram_rd;
-    wire [31:0] vram_rd_data;
+    wire [7:0] vram_read_byte;
 
-    SDPB videx_vram (
-        .CLKA(a2bus_if.clk_logic),
-        .CEA(vram_we),
-        .RESETA(1'b0),
-        .BLKSELA(3'b000),
-        .ADA({vram_addr, 3'b000}),
-        .DI({24'b0, a2bus_if.data}),
+    generate if (!VRAM_EXTERNAL) begin : g_vram_bsram
+        wire        cpu_rd_go    = cpu_vram_rd && !gen_rd_i;
+        wire [8:0]  vram_rd_addr = gen_rd_i ? gen_addr_i : vram_addr[10:2];
+        wire        vram_rd_en   = gen_rd_i || cpu_vram_rd;
+        wire [31:0] vram_rd_data;
 
-        .CLKB(a2bus_if.clk_logic),
-        .CEB(vram_rd_en),
-        .RESETB(1'b0),
-        .OCE(1'b1),
-        .BLKSELB(3'b000),
-        .ADB({vram_rd_addr, 5'b00000}),
-        .DO(vram_rd_data)
-    );
-    defparam videx_vram.READ_MODE   = 1'b1;
-    defparam videx_vram.BIT_WIDTH_0 = 8;
-    defparam videx_vram.BIT_WIDTH_1 = 32;
-    defparam videx_vram.RESET_MODE  = "SYNC";
-    defparam videx_vram.BLK_SEL_0   = 3'b000;
-    defparam videx_vram.BLK_SEL_1   = 3'b000;
+        SDPB videx_vram (
+            .CLKA(a2bus_if.clk_logic),
+            .CEA(vram_we),
+    `ifdef A2_BSRAM_GW5A
+            .RESET(1'b0),          // GW5A SDPB: one reset for both ports
+    `else
+            .RESETA(1'b0),
+    `endif
+            .BLKSELA(3'b000),
+            .ADA({vram_addr, 3'b000}),
+            .DI({24'b0, a2bus_if.data}),
 
-    reg gen_rd_d1, gen_rd_d2;
-    reg cpu_rd_d1, cpu_rd_d2;
-    reg [1:0] byte_sel_d1, byte_sel_d2;
-    reg [31:0] cpu_hold;
+            .CLKB(a2bus_if.clk_logic),
+            .CEB(vram_rd_en),
+    `ifndef A2_BSRAM_GW5A
+            .RESETB(1'b0),
+    `endif
+            .OCE(1'b1),
+            .BLKSELB(3'b000),
+            .ADB({vram_rd_addr, 5'b00000}),
+            .DO(vram_rd_data)
+        );
+        defparam videx_vram.READ_MODE   = 1'b1;
+        defparam videx_vram.BIT_WIDTH_0 = 8;
+        defparam videx_vram.BIT_WIDTH_1 = 32;
+        defparam videx_vram.RESET_MODE  = "SYNC";
+        defparam videx_vram.BLK_SEL_0   = 3'b000;
+        defparam videx_vram.BLK_SEL_1   = 3'b000;
 
-    always_ff @(posedge a2bus_if.clk_logic) begin
-        gen_rd_d1   <= gen_rd_i;
-        gen_rd_d2   <= gen_rd_d1;
-        cpu_rd_d1   <= cpu_rd_go;
-        cpu_rd_d2   <= cpu_rd_d1;
-        byte_sel_d1 <= vram_addr[1:0];
-        byte_sel_d2 <= byte_sel_d1;
-        if (cpu_rd_d2)
-            cpu_hold <= vram_rd_data;
-    end
+        reg gen_rd_d1, gen_rd_d2;
+        reg cpu_rd_d1, cpu_rd_d2;
+        reg [1:0] byte_sel_d1, byte_sel_d2;
+        reg [31:0] cpu_hold;
 
-    assign gen_data_o  = vram_rd_data;
-    assign gen_valid_o = gen_rd_d2;
+        always_ff @(posedge a2bus_if.clk_logic) begin
+            gen_rd_d1   <= gen_rd_i;
+            gen_rd_d2   <= gen_rd_d1;
+            cpu_rd_d1   <= cpu_rd_go;
+            cpu_rd_d2   <= cpu_rd_d1;
+            byte_sel_d1 <= vram_addr[1:0];
+            byte_sel_d2 <= byte_sel_d1;
+            if (cpu_rd_d2)
+                cpu_hold <= vram_rd_data;
+        end
 
-    wire [7:0] vram_read_byte = byte_sel_d2 == 2'd0 ? cpu_hold[7:0]   :
-                                byte_sel_d2 == 2'd1 ? cpu_hold[15:8]  :
-                                byte_sel_d2 == 2'd2 ? cpu_hold[23:16] :
-                                                      cpu_hold[31:24];
+        assign gen_data_o  = vram_rd_data;
+        assign gen_valid_o = gen_rd_d2;
+
+        assign vram_read_byte = byte_sel_d2 == 2'd0 ? cpu_hold[7:0]   :
+                                    byte_sel_d2 == 2'd1 ? cpu_hold[15:8]  :
+                                    byte_sel_d2 == 2'd2 ? cpu_hold[23:16] :
+                                                          cpu_hold[31:24];
+
+        assign mem_rd_o = 1'b0;
+        assign mem_wr_o = 1'b0;
+        assign mem_addr_o = '0;
+        assign mem_data_o = 32'd0;
+        assign mem_be_o = 4'd0;
+        assign dbg_rb_late_o = 8'd0;
+    end else begin : g_vram_ext
+        // A PSRAM read takes most of phi0, so the read-back is started as
+        // soon as the address can be trusted: from Q3's fall inside phi1
+        // (the 6502's address is valid by then) through phi0. If the address
+        // moves afterwards the store simply reads again.
+        reg addr_ok_r;
+        always_ff @(posedge a2bus_if.clk_logic) begin
+            if (a2bus_if.phi1_posedge)        addr_ok_r <= 1'b0;
+            else if (a2bus_if.clk_q3_negedge) addr_ok_r <= 1'b1;
+        end
+        wire cpu_rd_early = rom_c8_active && vram_window && a2bus_if.rw_n &&
+                            (addr_ok_r || a2bus_if.phi0);
+        wire cpu_valid_w;
+
+        videx_vram_psram #(
+            .MEM_ADDR_WIDTH(MEM_ADDR_WIDTH)
+        ) vram (
+            .clk(a2bus_if.clk_logic),
+            .rst_n(a2bus_if.device_reset_n),
+
+            .wr_i(vram_we),
+            .wr_addr_i(vram_addr),
+            .wr_data_i(a2bus_if.data),
+
+            .gen_rd_i(gen_rd_i),
+            .gen_addr_i(gen_addr_i),
+            .gen_data_o(gen_data_o),
+            .gen_valid_o(gen_valid_o),
+
+            .cpu_rd_i(cpu_rd_early),
+            .cpu_addr_i(vram_addr),
+            .cpu_data_o(vram_read_byte),
+            .cpu_valid_o(cpu_valid_w),
+
+            .mem_rd_o(mem_rd_o),
+            .mem_wr_o(mem_wr_o),
+            .mem_addr_o(mem_addr_o),
+            .mem_data_o(mem_data_o),
+            .mem_be_o(mem_be_o),
+            .mem_available_i(mem_available_i),
+            .mem_ready_i(mem_ready_i),
+            .mem_q_i(mem_q_i)
+        );
+
+        reg [7:0] rb_late_r;
+        always_ff @(posedge a2bus_if.clk_logic) begin
+            if (!a2bus_if.device_reset_n)
+                rb_late_r <= 8'd0;
+            else if (a2bus_if.phi1_posedge && cpu_vram_rd && !cpu_valid_w && rb_late_r != 8'hFF)
+                rb_late_r <= rb_late_r + 8'd1;
+        end
+        assign dbg_rb_late_o = rb_late_r;
+    end endgenerate
 
     // ------------------------------------------------------------------
     // Bus read responses

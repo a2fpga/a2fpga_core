@@ -24,7 +24,7 @@ extern "C" {
 #endif
 
 #define SETTINGS_MAGIC    0x41324650u   /* 'A2FP' */
-#define SETTINGS_VERSION  4             /* v4: +wifi_ssid/wifi_psk (ESP32) */
+#define SETTINGS_VERSION  5             /* v5: +hdd_img_x (HDD units 3 and 4); a v4 blob is migrated */
 
 /* boot_pref — retained for blob/menu compatibility with the BL616 build.
  * The a2mega has SD-only storage, so the field is currently ignored. */
@@ -36,6 +36,7 @@ enum {
 
 #define SETTINGS_NDRV 2
 #define SETTINGS_NHDD 2
+#define SETTINGS_NHDD_X 2  /* HDD units 3 and 4 (four-unit HDD card) */
 #define SETTINGS_NAME_LEN 128  /* full LFN paths incl. subdirectories */
 
 typedef struct {
@@ -67,7 +68,7 @@ typedef struct {
     uint8_t  static_gw[4];
 
     /* Eject mask: bit set = leave that volume unmounted. Bits 0-1 = floppy
-     * D1/D2, bits 4-5 = HDD unit 1/2. */
+     * D1/D2, bits 4-7 = HDD unit 1..4. */
     uint8_t  eject_mask;
 
     /* WiFi STA credentials (new in v4, ESP32 only). NUL-terminated. */
@@ -111,7 +112,22 @@ typedef struct {
      * byte, after main's three above so their saved blobs load unchanged
      * (0 = on). */
     uint8_t  gs_accel_off;
-    uint8_t  reserved[10];               /* future fields (shrink as used) */
+
+    /* Which port carries the USB host (usbhost.cpp), read once at boot:
+     * 0 = auto (default): USB1 hosts unless a computer enumerates the card
+     *     there in the first 5 s; then USB1 is the console and nothing
+     *     hosts (the behaviour before the setting existed).
+     * 1 = USB1 always (no wait; BOOT held still forces device mode).
+     * 2 = the video port always (external PHY boards only; elsewhere this
+     *     is auto). USB1 stays the console.
+     * One more reserved byte (0 = auto) so saved blobs load unchanged.
+     * SETTINGS -> USB HOST PORT, console `usb port auto|usb1|video`. */
+    uint8_t  usb_host_port;
+    uint8_t  reserved[9];               /* future fields (shrink as used) */
+
+    /* Image overrides for HDD units 3 and 4 (new in v5; hdd_img above keeps
+     * units 1 and 2 where a v4 blob has them). Use settings_hdd_img(). */
+    char     hdd_img_x[SETTINGS_NHDD_X][SETTINGS_NAME_LEN];
 
     uint32_t crc;                        /* CRC-32 of everything above */
 } a2_settings_t;
@@ -119,6 +135,9 @@ typedef struct {
 /* Hardware default slot map (card id per slot). MUST MATCH hdl/slots/
  * slots.hex — the FPGA's power-on slot configuration. */
 extern const uint8_t settings_slot_hw_defaults[8];
+
+/* Image override for HDD unit u (0..3): hdd_img or hdd_img_x. */
+char *settings_hdd_img(int u);
 
 /* Load from NVS (or defaults). Initializes nvs_flash if needed. Call once
  * early in setup, before disk_init()/menu_init(). */

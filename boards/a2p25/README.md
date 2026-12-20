@@ -34,11 +34,16 @@ logic-bound at ~97% CLS and 52/56 BSRAM):
 ## Building and flashing
 
 ```bash
-tools/build.sh a2p25                    # a2p25.gprj (the only full-core project)
+tools/build.sh a2p25                    # a2p25.gprj: the IIgs variant (default)
+GPRJ=a2p25_ii.gprj tools/build.sh a2p25 # a2p25_ii.gprj: the Apple II / II+ / //e variant
 tools/flash.sh a2p25                    # through the on-board ESP32-S3 (openFPGALoader -c esp32s3)
 ```
 
-The board has two bench projects beside the core: `a2p25_dp_test.gprj` (DisplayPort
+The two full-core projects build from one source; `hdl/a2p25_profile.vh` holds the difference.
+`a2p25_ii.gprj` drops the IIgs-only functions (Ensoniq DOC, Super Hi-Res) and adds SuperSprite
+and the Videx 80-column card. Both run the same ESP32 firmware.
+
+The board has two bench projects beside the cores: `a2p25_dp_test.gprj` (DisplayPort
 colorbars) and `a2p25_psram_test.gprj` (the HyperRAM eye-scan test at CK 108 MHz with device
 detection, for the Xccela second source). Pass
 `GPRJ=<file>` to `tools/build.sh` and `tools/flash.sh` for those; both refuse to guess.

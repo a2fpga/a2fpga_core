@@ -407,7 +407,7 @@ module hyperram_ctrl #(
     logic [47:0]             c_ca;            // command/address frame as sent on DQ
     logic [5:0]              c_hw_m1;         // halfwords to transfer - 1
     logic [7:0]              c_hw_m5;         // halfwords - 5 (CS# release offset from the first strobe)
-    logic                    c_hw_le5;        // halfwords <= 5
+    logic                    c_hw_le6;        // halfwords <= 6: release reached the cycle after the first strobe
     logic [7:0]              c_lat1;          // CKs before the 1x data CK (2 + L)
     logic [7:0]              c_lat2p1;        // 2x data CK + spare (2 + 2L + 1)
     logic [7:0]              c_lat1_m1, c_lat2_m1;
@@ -421,7 +421,7 @@ module hyperram_ctrl #(
     logic [7:0]              c_rd_open_cyc;   // read framing window opens (1 early)
     logic [7:0]              c_rd_2x_cyc;     // no data by then -> 2x
     logic [7:0]              c_off_to, c_off_rel; // hw + arr + RD_TIMEOUT, hw + arr - 5
-    logic                    c_off_rel_z;     // c_off_rel == 0
+    logic                    c_off_rel_le1;   // c_off_rel <= 1: release reached the cycle after the data CK
     logic [7:0]              c_xc_trim_m1;    // Xccela: CKs still needed once the strobe arrives, - 1
     logic                    c_xc_trim_gt1;   // ... more than one
     logic                    c_lat2x0;        // lat2x at request time
@@ -504,7 +504,16 @@ module hyperram_ctrl #(
     logic [1:0]   state = S_POR;
     logic [17:0]  por_cnt;
     logic [7:0]   cyc;
+    logic [7:0]   cyc_p1;            // cyc + 1 while cyc counts (S_XFER / S_DRAIN)
     logic [7:0]   ck_cnt;            // CK pulses issued
+    // 2026-12-11 timing pass (see "Registered decodes" below). state[1]
+    // ("a transaction is on the pins": S_XFER or S_DRAIN) drove 71 loads and
+    // its first net cost 2.2-2.5 ns on every capture / timing-flag path.
+    // Two preserved copies, one per consumer group; and the memory-read
+    // branch of S_XFER (state, in_ca, x_reg, x_we) as one flop.
+    logic         xf_cap = 1'b0 /* synthesis syn_preserve = 1 */;   // capture logic
+    logic         xf_tim = 1'b0 /* synthesis syn_preserve = 1 */;   // cycle flags
+    logic         rdx    = 1'b0;     // state == S_XFER && !in_ca && !x_we
     logic         req_seen;
     logic         x_we, x_reg, x_cal, x_probe, x_xc_r, x_det_r;
     wire          x_xc  = XC_EN && x_xc_r;   // Xccela framing / boot probe for this
@@ -557,7 +566,10 @@ module hyperram_ctrl #(
     // Leaves one mux level (byte select) in front of p_dq; the direct form
     // was the controller's worst internal path (6 levels, +0.10 ns in the
     // a2p25 full core at 97 % CLS).
-    wire  [3:0]   wr_nidx  = hw_out[4:1] + {3'b0, hw_out[0]};
+    // wr_nidx = (hw_out + 1) / 2, kept as its own counter next to hw_out
+    // (same reset, +1 on every even -> odd step of hw_out) so the 16:1
+    // word select below starts at a register instead of behind an adder.
+    logic [3:0]   wr_nidx;
     logic [35:0]  wr_ent;
     always_ff @(posedge clk_mem)
         wr_ent <= x_cal          ? {4'hF, cal_pattern(wr_nidx)} :
@@ -576,7 +588,15 @@ module hyperram_ctrl #(
     // "cycle reached" tests are equality compares feeding sticky flags. No
     // adder sits in front of the capture / push / CK logic.
     logic [7:0]   to_cyc, rel_cyc, rel_obs_cyc;
-    logic         rd_open, past_2x, to_hit, rel_hit, rel_obs_hit;
+    logic         rd_open, past_2x, to_hit;
+    // Registered decodes: rel_now / relobs_now are "cyc has reached rel_cyc /
+    // rel_obs_cyc" (sticky). They used to be a sticky flag OR a live 8-bit
+    // compare against cyc, in front of the CS# release / state decision
+    // (12 logic levels, the cyc -> state family). Now each is one register,
+    // loaded a cycle ahead from cyc_p1: at a rebase the value for the next
+    // cycle is a request-time constant (c_off_rel_le1 / c_hw_le6) or one
+    // compare against a constant (c_d2_rel).
+    logic         rel_now, relobs_now;
     logic [7:0]   arr_meas;
     logic         obs2x;
 
@@ -603,8 +623,6 @@ module hyperram_ctrl #(
     wire          lat_smp    = arr_half ? i_rwds_f : i_rwds_r;
     wire          open_now   = rd_open;      // set one cycle ahead (rd_open_cyc - 1)
     logic         rd_more;                   // hw_in != x_hw (reads)
-    wire          rel_now    = rel_hit || (cyc == rel_cyc);
-    wire          relobs_now = rel_obs_hit || (cyc == rel_obs_cyc);
     logic         cap_active;
     // First strobe of an Xccela read (the rd_ck_last trim in the capture
     // block); the matching rd_ck_more re-arm sits after the FSM.
@@ -624,7 +642,7 @@ module hyperram_ctrl #(
     logic         push_en;
     logic [7:0]   push_a, push_b;     // first, second byte of the halfword
     always_comb begin
-        cap_active = (state == S_XFER || state == S_DRAIN) && !x_we && rd_more;
+        cap_active = xf_cap && !x_we && rd_more;
         push_en    = 1'b0;
         push_a     = rx_dq_r;
         push_b     = rx_dq_f;
@@ -656,12 +674,12 @@ module hyperram_ctrl #(
     // fan-in: these were the controller's worst clk_mem cones on the 138B
     // full core (c_lat_smp_cyc -> rd_ck_last, c_rd_2x_cyc -> to_hit:
     // 7.2-7.7 ns of data on 9.26 ns less the 0.5 ns margin, 2026-11-28).
-    wire          xfer_cnt = (state == S_XFER) || (state == S_DRAIN);
+    wire          xfer_cnt = xf_tim;
     logic         m_lat_smp, m_rd_2x, m_rd_open;
     always_ff @(posedge clk_mem) begin
-        m_lat_smp <= xfer_cnt && (cyc + 8'd1 == c_lat_smp_cyc);
-        m_rd_2x   <= xfer_cnt && (cyc + 8'd1 == c_rd_2x_cyc);
-        m_rd_open <= xfer_cnt && (cyc + 8'd1 == c_rd_open_cyc);
+        m_lat_smp <= xfer_cnt && (cyc_p1 == c_lat_smp_cyc);
+        m_rd_2x   <= xfer_cnt && (cyc_p1 == c_rd_2x_cyc);
+        m_rd_open <= xfer_cnt && (cyc_p1 == c_rd_open_cyc);
     end
 
     always_ff @(posedge clk_mem) begin
@@ -670,12 +688,25 @@ module hyperram_ctrl #(
             gap_cnt <= gap_cnt - 4'd1;
 
         // ---- cycle-reached flags ----
-        if (state == S_XFER || state == S_DRAIN) begin
+        if (xf_tim) begin
             if (m_rd_open) rd_open   <= 1'b1;   // c_rd_open_cyc is 1 early
             if (m_rd_2x)   past_2x   <= 1'b1;
-            if (cyc == to_cyc)      to_hit      <= 1'b1;
-            if (cyc == rel_cyc)     rel_hit     <= 1'b1;
-            if (cyc == rel_obs_cyc) rel_obs_hit <= 1'b1;
+            if (cyc == to_cyc)         to_hit     <= 1'b1;
+            if (cyc_p1 == rel_cyc)     rel_now    <= 1'b1;
+            if (cyc_p1 == rel_obs_cyc) relobs_now <= 1'b1;
+        end
+
+        // ---- first-strobe measurements ----
+        // Loaded every cycle until the first strobe sets rd_started, so the
+        // value frozen is the one of the strobe cycle and the enable is one
+        // flop instead of the pad-side RWDS registers (22 loads behind a
+        // 3.2 ns net). Nothing reads them before rd_started. After the flags
+        // above so the relobs_now reload wins, as the rel_obs_hit one did.
+        if (!rd_started) begin
+            arr_meas    <= cyc - c_data1_cyc;
+            obs2x       <= past_2x;
+            rel_obs_cyc <= cyc + c_hw_m5;
+            relobs_now  <= c_hw_le6;
         end
 
         // ---- read capture ----
@@ -688,10 +719,6 @@ module hyperram_ctrl #(
                         rd_started  <= 1'b1;
                         rd_align    <= !rx_rwds_r;
                         rd_hold     <= rx_dq_f;
-                        arr_meas    <= cyc - c_data1_cyc;
-                        obs2x       <= past_2x;
-                        rel_obs_cyc <= cyc + c_hw_m5;
-                        rel_obs_hit <= c_hw_le5;
                         // Xccela: the CK that produced this byte went out
                         // ~arr cycles ago; x_hw - 1 more data CKs are
                         // needed (+2 margin). Never below the CK issued
@@ -761,21 +788,23 @@ module hyperram_ctrl #(
                 rd_more     <= 1'b1;
                 to_cyc      <= 8'hFF;     // armed when the data CK goes out
                 rel_cyc     <= 8'hFF;
-                rel_obs_cyc <= 8'hFF;
                 rd_open     <= 1'b0;
                 past_2x     <= 1'b0;
                 to_hit      <= 1'b0;
-                rel_hit     <= 1'b0;
-                rel_obs_hit <= 1'b0;
+                rel_now     <= 1'b0;
                 hw_out      <= 6'd0;
+                wr_nidx     <= 4'd0;
                 hw_in       <= 6'd0;
                 ck_cnt      <= 8'd0;
                 cyc         <= 8'd0;
+                cyc_p1      <= 8'd1;
+                xf_cap      <= 1'b1;
+                xf_tim      <= 1'b1;
+                rdx         <= 1'b0;
                 have_hw0    <= 1'b0;
                 rd_started  <= 1'b0;
                 rd_align    <= 1'b0;
                 rd_pad      <= 1'b0;
-                obs2x       <= 1'b0;
                 lat_ca      <= 1'b0;
                 state       <= S_XFER;
             end
@@ -783,10 +812,13 @@ module hyperram_ctrl #(
 
         S_XFER: begin
             cyc    <= cyc + 8'd1;
+            cyc_p1 <= cyc_p1 + 8'd1;
             p_cs_n <= 1'b0;
 
-            if (cyc == CA0 + 8'd2)
+            if (cyc == CA0 + 8'd2) begin
                 in_ca <= 1'b0;
+                rdx   <= !x_we;             // x_we covers register writes
+            end
 
             if (in_ca) begin
                 // ---- Command / address ----
@@ -825,6 +857,8 @@ module hyperram_ctrl #(
                     mism_m     <= 1'b0;
                     done_tgl_m <= ~done_tgl_m;
                     state      <= S_IDLE;
+                    xf_cap     <= 1'b0;
+                    xf_tim     <= 1'b0;
                 end
             end else if (x_we) begin
                 // ---- Memory write ----
@@ -852,6 +886,7 @@ module hyperram_ctrl #(
                     p_rwds_r  <= wr_m0;
                     p_rwds_f  <= wr_m1;
                     hw_out    <= hw_out + 6'd1;
+                    if (!hw_out[0]) wr_nidx <= wr_nidx + 4'd1;
                 end else if (x_xc && !w_tail) begin
                     w_tail    <= 1'b1;              // Xccela tCHD (see register write)
                 end else begin
@@ -862,65 +897,17 @@ module hyperram_ctrl #(
                     mism_m     <= 1'b0;
                     done_tgl_m <= ~done_tgl_m;
                     state      <= S_IDLE;
-                end
-            end else begin
-                // ---- Memory read ----
-                p_dq_oe   <= 1'b0;
-                p_rwds_oe <= 1'b0;
-                if (rd_ck_more) begin
-                    p_ck_en <= 1'b1;
-                    ck_cnt  <= ck_cnt + 8'd1;
-                    w_tail  <= 1'b0;                // tail counts from the last CK
-                    if (ck_cnt == rd_ck_last) rd_ck_more <= 1'b0;
-                    if (ck_cnt == rd_dat_ck) begin
-                        // (re)base the end-of-read predictions on the
-                        // actual data CK (moves for 2x reads)
-                        to_cyc  <= cyc + c_off_to;
-                        rel_cyc <= cyc + c_off_rel;
-                        to_hit  <= 1'b0;
-                        rel_hit <= c_off_rel_z;
-                    end
-                end else if (lat_known &&
-                             ((x_xc || x_det) ? (rd_started ? relobs_now : rel_now)
-                                              : (rel_now && (!rd_started || relobs_now)))) begin
-                    // All CKs out and the last byte is sampled at the IDDR
-                    // by now: release CS#. Xccela reads and boot probes
-                    // release on the observed arrival only: the prediction
-                    // (rel_now) assumes the calibrated arr, which a boot
-                    // probe does not have yet. (Xccela: one cycle after the
-                    // last CK, tCHD >= 2.5 ns)
-                    if (x_xc && !w_tail) begin
-                        w_tail  <= 1'b1;
-                    end else begin
-                        p_cs_n  <= 1'b1;
-                        gap_cnt <= 4'(GAP_LOAD);
-                        state   <= S_DRAIN;
-                    end
-                end
-                // 2x fallback: no data where 1x data should be. If the 2x
-                // data CK has already gone out (long burst, CK never
-                // paused), rebase the predictions on it here. After the CK
-                // block so its rd_ck_more re-arm wins over a same-cycle
-                // last-1x-CK clear (never the same cycle as the data CK:
-                // this is arr + 2 cycles after it).
-                if (lat_known && !lat2x && !rd_started && m_rd_2x) begin
-                    lat2x      <= 1'b1;
-                    rd_dat_ck  <= c_lat2p1;
-                    rd_ck_last <= c_tot2_m1;
-                    rd_ck_more <= 1'b1;
-                    if (ck_cnt > c_lat2p1) begin
-                        to_cyc  <= c_d2_to;
-                        rel_cyc <= c_d2_rel;
-                        to_hit  <= 1'b0;
-                        rel_hit <= 1'b0;
-                    end
+                    xf_cap     <= 1'b0;
+                    xf_tim     <= 1'b0;
                 end
             end
+            // (memory read: the rdx block after the case)
         end
 
         S_DRAIN: begin
             // CS# is high; the capture pipeline finishes (or times out)
             cyc       <= cyc + 8'd1;
+            cyc_p1    <= cyc_p1 + 8'd1;
             p_cs_n    <= 1'b1;
             p_dq_oe   <= 1'b0;
             p_rwds_oe <= 1'b0;
@@ -930,6 +917,8 @@ module hyperram_ctrl #(
                 mism_m     <= !x_xc && rd_started && !rd_pad && (obs2x != lat_ca);
                 done_tgl_m <= ~done_tgl_m;
                 state      <= S_IDLE;
+                xf_cap     <= 1'b0;
+                xf_tim     <= 1'b0;
                 if (x_probe && rd_started && !rd_pad && !obs2x &&
                     arr_meas >= 8'd3 && arr_meas <= 8'd14) begin
                     arr_cyc  <= arr_meas[3:0];
@@ -940,6 +929,64 @@ module hyperram_ctrl #(
 
         default: state <= S_POR;
         endcase
+
+        // ---- Memory read (S_XFER after the CA, not a write) ----
+        // Out of the case so its decode is the rdx flop. Still ahead of the
+        // latency-sample / Xccela blocks below, and after the S_XFER prefix
+        // (cyc, CS# low), exactly as when it was the case's last branch.
+        if (rdx) begin
+            p_dq_oe   <= 1'b0;
+            p_rwds_oe <= 1'b0;
+            if (rd_ck_more) begin
+                p_ck_en <= 1'b1;
+                ck_cnt  <= ck_cnt + 8'd1;
+                w_tail  <= 1'b0;                // tail counts from the last CK
+                if (ck_cnt == rd_ck_last) rd_ck_more <= 1'b0;
+                if (ck_cnt == rd_dat_ck) begin
+                    // (re)base the end-of-read predictions on the
+                    // actual data CK (moves for 2x reads)
+                    to_cyc  <= cyc + c_off_to;
+                    rel_cyc <= cyc + c_off_rel;
+                    to_hit  <= 1'b0;
+                    rel_now <= c_off_rel_le1;
+                end
+            end else if (lat_known &&
+                         ((x_xc || x_det) ? (rd_started ? relobs_now : rel_now)
+                                          : (rel_now && (!rd_started || relobs_now)))) begin
+                // All CKs out and the last byte is sampled at the IDDR
+                // by now: release CS#. Xccela reads and boot probes
+                // release on the observed arrival only: the prediction
+                // (rel_now) assumes the calibrated arr, which a boot
+                // probe does not have yet. (Xccela: one cycle after the
+                // last CK, tCHD >= 2.5 ns)
+                if (x_xc && !w_tail) begin
+                    w_tail  <= 1'b1;
+                end else begin
+                    p_cs_n  <= 1'b1;
+                    gap_cnt <= 4'(GAP_LOAD);
+                    state   <= S_DRAIN;
+                    rdx     <= 1'b0;
+                end
+            end
+            // 2x fallback: no data where 1x data should be. If the 2x
+            // data CK has already gone out (long burst, CK never
+            // paused), rebase the predictions on it here. After the CK
+            // block so its rd_ck_more re-arm wins over a same-cycle
+            // last-1x-CK clear (never the same cycle as the data CK:
+            // this is arr + 2 cycles after it).
+            if (lat_known && !lat2x && !rd_started && m_rd_2x) begin
+                lat2x      <= 1'b1;
+                rd_dat_ck  <= c_lat2p1;
+                rd_ck_last <= c_tot2_m1;
+                rd_ck_more <= 1'b1;
+                if (ck_cnt > c_lat2p1) begin
+                    to_cyc  <= c_d2_to;
+                    rel_cyc <= c_d2_rel;
+                    to_hit  <= 1'b0;
+                    rel_now <= (cyc_p1 == c_d2_rel);
+                end
+            end
+        end
 
         // ---- latency sample (RWDS during CA) ----
         // After the FSM so a 2x decision overrides a same-cycle w_lt_end
@@ -966,6 +1013,9 @@ module hyperram_ctrl #(
 
         if (!rst_n_m) begin
             state      <= S_POR;
+            xf_cap     <= 1'b0;
+            xf_tim     <= 1'b0;
+            rdx        <= 1'b0;
             por_cnt    <= 18'd0;
             por_done_m <= 1'b0;
             req_seen   <= req_tgl;
@@ -1223,7 +1273,7 @@ module hyperram_ctrl #(
                                    {~is_we, 1'b0, 1'b1, hw_addr[31:3], 13'd0, hw_addr[2:0]});
             c_hw_m1       <= hw[5:0] - 6'd1;
             c_hw_m5       <= hw - 8'd5;
-            c_hw_le5      <= (hw <= 8'd5);
+            c_hw_le6      <= (hw <= 8'd6);
             c_lat1        <= lat1;
             c_lat2p1      <= lat2 + 8'd1;
             c_lat1_m1     <= lat1 - 8'd1;
@@ -1245,7 +1295,7 @@ module hyperram_ctrl #(
             c_rd_2x_cyc   <= CA0 + 8'd4 + rlat + arr;        // data1 + arr + 2
             c_off_to      <= hw + arr + 8'(RD_TIMEOUT);
             c_off_rel     <= hw + arr - 8'd5;                // arr >= 3, hw >= 2
-            c_off_rel_z   <= (hw + arr == 8'd5);
+            c_off_rel_le1 <= (hw + arr == 8'd5) || (hw + arr == 8'd6);
             // Xccela strobe-arrival trim (see the rd_ck_last update on the
             // first strobe): trim = hw + 2 - arr CKs still to issue, never
             // below the CK issued that cycle (trim >= 1). Stored as trim - 1

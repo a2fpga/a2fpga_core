@@ -1,6 +1,7 @@
 /*
  * settings.c — see settings.h. Blob lives in NVS ("a2fpga"/"settings").
  */
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -87,6 +88,35 @@ void settings_init(void)
     a2_settings_t blob;
     size_t len = 0;
     err = nvs_get_blob(h, SETTINGS_NVS_KEY, NULL, &len);
+
+    /* A v4 blob is this struct without hdd_img_x: the same fields up to the
+     * end of `reserved`, then its CRC on the next 4-byte boundary. Carry it
+     * over so an update keeps the WiFi credentials and image choices. */
+    const size_t v4_crc_off = (offsetof(a2_settings_t, hdd_img_x) + 3u) & ~(size_t)3u;
+    const size_t v4_len     = v4_crc_off + sizeof(uint32_t);
+    if (err == ESP_OK && len == v4_len) {
+        memset(&blob, 0, sizeof(blob));
+        err = nvs_get_blob(h, SETTINGS_NVS_KEY, &blob, &len);
+        nvs_close(h);
+        if (err != ESP_OK) { s_load_why = "RD"; return; }
+        uint32_t v4_crc;
+        memcpy(&v4_crc, (const uint8_t *)&blob + v4_crc_off, sizeof(v4_crc));
+        if (blob.magic != SETTINGS_MAGIC)  { s_load_why = "MAG"; return; }
+        if (blob.size != v4_len)           { s_load_why = "SZ";  return; }
+        if (blob.version != 4)             { s_load_why = "VER"; return; }
+        if (crc32_calc((const uint8_t *)&blob, (uint32_t)v4_crc_off) != v4_crc) {
+            s_load_why = "CRC";
+            return;
+        }
+        memcpy(&s_cfg, &blob, v4_crc_off);     /* the rest stays at defaults */
+        memset(s_cfg.hdd_img_x, 0, sizeof(s_cfg.hdd_img_x));
+        s_cfg.version = SETTINGS_VERSION;
+        s_cfg.size    = sizeof(s_cfg);
+        s_from_nvs = true;
+        s_load_why = "OK";
+        ESP_LOGI(TAG, "settings migrated from a v4 blob (%u bytes)", (unsigned)v4_len);
+        return;
+    }
     if (err != ESP_OK || len != sizeof(blob)) {
         nvs_close(h);
         s_load_why = (err != ESP_OK) ? "RD" : "SZ";
@@ -106,6 +136,13 @@ void settings_init(void)
     s_load_why = "OK";
     ESP_LOGI(TAG, "settings loaded from NVS (v%u, %u bytes)",
              (unsigned)s_cfg.version, (unsigned)s_cfg.size);
+}
+
+char *settings_hdd_img(int u)
+{
+    if (u >= SETTINGS_NHDD && u < SETTINGS_NHDD + SETTINGS_NHDD_X)
+        return s_cfg.hdd_img_x[u - SETTINGS_NHDD];
+    return s_cfg.hdd_img[(u >= 0 && u < SETTINGS_NHDD) ? u : 0];
 }
 
 a2_settings_t *settings(void)

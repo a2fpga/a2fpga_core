@@ -34,7 +34,8 @@ set_false_path -from [get_regs {i_hr_ctrl/dly_code*}]
 // ---------------------------------------------------------------------
 // DisplayPort clocks (unchanged from a2mega_138b.sdc)
 // ---------------------------------------------------------------------
-create_clock -name clk100 -period 10.000 -waveform {0 5.000} [get_pins {i_mgmt_pll/u_pll/PLL_inst/CLKOUT0}]
+// (clk100 is gone: the DisplayPort management domain runs on the 50 MHz
+// oscillator clock `clk` since 2026-12-10; i_mgmt_pll is not instantiated.)
 create_clock -name clk_sym -period 7.407 -waveform {0 3.703} [get_pins {i_dp/i_transceiver_bank/i_dp_serdes/i_dp_serdes_138b/gtr12_quad_inst0/LANE2_PCS_TX_O_FABRIC_CLK}]
 create_clock -name clk_pix -period 6.734 -waveform {0 3.367} [get_pins {i_dp/i_pixel_pll/u_pll/PLL_inst/CLKOUT0}]
 // cm_life: 60 MHz nominal RC clock, 66 MHz fast-corner guard (measured
@@ -46,7 +47,7 @@ create_clock -name cm_life -period 15.0 [get_pins {i_dp/i_transceiver_bank/i_dp_
 // 2FF synchronisers (framebuffer write clk_logic -> read clk_pix; DP
 // pixel CDC clk_pix -> clk_sym; quasi-static debug/OSD CDC).
 // ---------------------------------------------------------------------
-set_clock_groups -asynchronous -group [get_clocks {clk}] -group [get_clocks {refclk135}] -group [get_clocks {clk_logic clk_mem clk_mem_90}] -group [get_clocks {clk100}] -group [get_clocks {clk_pix}] -group [get_clocks {clk_sym}] -group [get_clocks {cm_life}] -group [get_clocks {clk_pixel}] -group [get_clocks {clk4x}] -group [get_clocks {clk1x}]
+set_clock_groups -asynchronous -group [get_clocks {clk}] -group [get_clocks {refclk135}] -group [get_clocks {clk_logic clk_mem clk_mem_90}] -group [get_clocks {clk_pix}] -group [get_clocks {clk_sym}] -group [get_clocks {cm_life}] -group [get_clocks {clk_pixel}] -group [get_clocks {clk4x}] -group [get_clocks {clk1x}]
 
 // UPAR arbiter multicycles — VENDOR-SANCTIONED: this exact exception set
 // (same register names) appears in Gowin's own PCIe reference project SDC
@@ -74,7 +75,7 @@ set_multicycle_path 1 -hold  -to [get_pins {i_dp/i_transceiver_bank/i_dp_serdes/
 // uncertainty on every fabric clock; reported slack is after it. Do not
 // remove to "fix" a violation.
 // ---------------------------------------------------------------------
-set_clock_uncertainty 0.5 -setup -from [get_clocks {clk100}]
+set_clock_uncertainty 0.5 -setup -from [get_clocks {clk}]
 set_clock_uncertainty 0.5 -setup -from [get_clocks {clk_sym}]
 set_clock_uncertainty 0.5 -setup -from [get_clocks {clk_pix}]
 set_clock_uncertainty 0.5 -setup -from [get_clocks {clk_logic}]
@@ -100,7 +101,7 @@ set_clock_uncertainty 0.5 -setup -from [get_clocks {clk_mem_90}]
 create_clock -name gs_ph2 -period 349.0 -waveform {209.4 349.0} [get_ports {gs_ph2}]
 // 105 MHz accelerator clock (gowin_acc_pll): 110 did not hold with the DDR3
 create_clock -name clk_gs -period 9.524 -waveform {0 4.762} [get_pins {i_gs_pll/u_pll/PLL_inst/CLKOUT0}]
-set_clock_groups -asynchronous -group [get_clocks {gs_ph2}] -group [get_clocks {clk_gs}] -group [get_clocks {clk100}] -group [get_clocks {clk}] -group [get_clocks {clk_logic clk_mem clk_mem_90}] -group [get_clocks {refclk135}] -group [get_clocks {clk_pix}] -group [get_clocks {clk_sym}] -group [get_clocks {cm_life}] -group [get_clocks {clk_pixel}] -group [get_clocks {clk4x}] -group [get_clocks {clk1x}]
+set_clock_groups -asynchronous -group [get_clocks {gs_ph2}] -group [get_clocks {clk_gs}] -group [get_clocks {clk}] -group [get_clocks {clk_logic clk_mem clk_mem_90}] -group [get_clocks {refclk135}] -group [get_clocks {clk_pix}] -group [get_clocks {clk_sym}] -group [get_clocks {cm_life}] -group [get_clocks {clk_pixel}] -group [get_clocks {clk4x}] -group [get_clocks {clk1x}]
 set_clock_uncertainty 0.5 -setup -from [get_clocks {clk_gs}]
 
 // ---------------------------------------------------------------------

@@ -25,6 +25,9 @@ extern "C" {
  * caller holds the FPGA link lock across the frame. */
 void fpga_screen_begin_frame(void);
 void fpga_screen_end_frame(void);
+/* Forget what the FPGA holds (call after it was reloaded): the next frame
+ * or clear writes the whole page. */
+void fpga_screen_invalidate(void);
 
 /* Clear the 40-column text screen (fill with 0xA0 = space) */
 void fpga_screen_clear(void);

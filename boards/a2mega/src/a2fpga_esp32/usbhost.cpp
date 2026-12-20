@@ -29,6 +29,7 @@
 #if A2MEGA_HAS_OSPI_LINK
 
 #include "driver/usb_serial_jtag.h"
+#include "soc/usb_serial_jtag_reg.h"
 #include "esp_private/usb_phy.h"
 #include "usb/usb_host.h"
 #include "usb/usb_types_ch11.h"
@@ -56,6 +57,7 @@ static volatile uint16_t s_con_buttons = 0;
 static char              s_status[40]  = "DEVICE MODE";
 
 static usb_phy_handle_t          s_phy    = NULL;
+static const char               *s_host_port = "USB1";   /* which port hosts, for the status line */
 static usb_host_client_handle_t  s_client = NULL;
 /* Attach/detach work runs in a worker task: the client task must keep
  * pumping usb_host_client_handle_events() or no transfer completion (incl.
@@ -174,7 +176,7 @@ static void recompute_presence(void)
     s_pad_present = pad; s_hid_present = hid;
     if (!pad) s_pad_buttons = 0;
     if (!hid) { s_kbd_buttons = 0; s_con_buttons = 0; }
-    snprintf(s_status, sizeof(s_status), "HOST%s%s%s%s", pad ? " PAD" : "", hid ? " HID" : "", msc ? " STICK" : "", eth ? " ETH" : "");
+    snprintf(s_status, sizeof(s_status), "HOST %s%s%s%s%s", s_host_port, pad ? " PAD" : "", hid ? " HID" : "", msc ? " STICK" : "", eth ? " ETH" : "");
 }
 
 /* buttons = OR over every serviced interface of every device */
@@ -836,14 +838,39 @@ static void daemon_task(void *arg)
     }
 }
 
-static bool engage_host_mode(void)
+/* ext_phy = false: route the internal PHY (USB1) from USB-Serial-JTAG to the
+ * OTG controller; the CDC console is gone from then on.
+ * ext_phy = true (a2p25 displayport2): the OTG controller takes the TUSB1106
+ * on the DP receptacle's D+/D- through the GPIO matrix and the internal PHY
+ * stays with USB-Serial-JTAG, so the Mac keeps its console on USB1 while the
+ * DP port hosts. The PHY's SPEED pin has a pull-down on the board (low-speed
+ * edges): fs_edge_sel hands it to the controller, which drives it for full
+ * speed. SUSPND is strapped low on the board (never suspended). */
+static bool engage_host_mode(bool ext_phy)
 {
-    /* route the internal PHY from USB-Serial-JTAG to the OTG controller */
     usb_phy_config_t pc = {};
     pc.controller = USB_PHY_CTRL_OTG;
     pc.target     = USB_PHY_TARGET_INT;
     pc.otg_mode   = USB_OTG_MODE_HOST;
     pc.otg_speed  = USB_PHY_SPEED_FULL;
+#ifdef PIN_USB_PHY_OE_N
+    static const usb_phy_ext_io_conf_t ext_io = {
+        .vp_io_num          = PIN_USB_PHY_VP,
+        .vm_io_num          = PIN_USB_PHY_VM,
+        .rcv_io_num         = PIN_USB_PHY_RCV,
+        .suspend_n_io_num   = -1,
+        .oen_io_num         = PIN_USB_PHY_OE_N,
+        .vpo_io_num         = PIN_USB_PHY_VPO,
+        .vmo_io_num         = PIN_USB_PHY_VMO,
+        .fs_edge_sel_io_num = PIN_USB_PHY_SPEED,
+    };
+    if (ext_phy) {
+        pc.target      = USB_PHY_TARGET_EXT;
+        pc.ext_io_conf = &ext_io;
+    }
+#else
+    if (ext_phy) return false;
+#endif
     if (usb_new_phy(&pc, &s_phy) != ESP_OK) { ESP_LOGE(TAG, "usb_new_phy failed"); return false; }
     usb_host_config_t hc = {};
     hc.skip_phy_setup = true;
@@ -862,7 +889,8 @@ static bool engage_host_mode(void)
     usbhub_retry_init(&s_hubr);
     idf_log_tee_set_hook(hub_retry_hook);              /* "EXT_PORT: [h:p] Port disabled" -> port power cycle */
     s_active = true;
-    snprintf(s_status, sizeof(s_status), "HOST");
+    s_host_port = ext_phy ? "VIDEO" : "USB1";
+    snprintf(s_status, sizeof(s_status), "HOST %s", s_host_port);
     return true;
 }
 
@@ -876,8 +904,42 @@ static void role_task(void *arg)
 #if defined(PIN_BOOT_BTN) && PIN_BOOT_BTN >= 0
     pinMode(PIN_BOOT_BTN, INPUT_PULLUP);   /* S2 to GND; strapping pin, read only */
 #endif
+    uint8_t mode = settings()->usb_host_port;
+    if (mode > 2 || (mode == 2 && !usbhost_has_video_port())) mode = 0;
+    if (mode == 2) {                       /* video port always; USB1 = console */
+        if (!engage_host_mode(true)) {
+            snprintf(s_status, sizeof(s_status), "VIDEO PORT HOST INIT FAILED");
+            osd_log("USB HOST ON VIDEO PORT: INIT FAILED");
+            vTaskDelete(NULL);
+            return;
+        }
+        osd_log("USB HOST MODE ON VIDEO PORT (SETTING)");
+        for (;;) usb_host_client_handle_events(s_client, portMAX_DELAY);
+    }
+    if (mode == 0) {
+        /* usb_serial_jtag_is_connected() only counts SOFs. After a restart
+         * that did not drop the bus (esp_restart, the flasher's reset) a
+         * Mac with no process on the port keeps it suspended: no SOFs, the
+         * 5 s below pass and the port is taken for host with the Mac still
+         * attached (seen 3 boots in 7, 2026-12-08). If no SOF shows in the
+         * first second, drop the D+ pull-up for 100 ms so a host that is
+         * there re-enumerates us and SOFs flow; with no host this changes
+         * nothing. Not done unconditionally: it would cut an open serial
+         * session at every reset (an active session has SOFs already). */
+        const uint32_t tq = millis();
+        while (!usb_serial_jtag_is_connected() && millis() - tq < 1000) vTaskDelay(pdMS_TO_TICKS(50));
+        if (!usb_serial_jtag_is_connected()) {
+            const uint32_t m  = USB_SERIAL_JTAG_PAD_PULL_OVERRIDE | USB_SERIAL_JTAG_DP_PULLUP;
+            const uint32_t c0 = READ_PERI_REG(USB_SERIAL_JTAG_CONF0_REG);
+            WRITE_PERI_REG(USB_SERIAL_JTAG_CONF0_REG,
+                           (c0 | USB_SERIAL_JTAG_PAD_PULL_OVERRIDE) & ~USB_SERIAL_JTAG_DP_PULLUP);
+            vTaskDelay(pdMS_TO_TICKS(100));
+            WRITE_PERI_REG(USB_SERIAL_JTAG_CONF0_REG,      /* only these two bits back */
+                           (READ_PERI_REG(USB_SERIAL_JTAG_CONF0_REG) & ~m) | (c0 & m));
+        }
+    }
     const uint32_t t0 = millis();
-    while (millis() - t0 < 5000) {
+    while (millis() - t0 < (mode == 1 ? 300u : 5000u)) {
 #if defined(PIN_BOOT_BTN) && PIN_BOOT_BTN >= 0
         if (digitalRead(PIN_BOOT_BTN) == LOW) {
             snprintf(s_status, sizeof(s_status), "DEVICE MODE (BOOT HELD)");
@@ -886,7 +948,10 @@ static void role_task(void *arg)
             return;
         }
 #endif
-        if (usb_serial_jtag_is_connected()) {
+        if (mode == 0 && usb_serial_jtag_is_connected()) {
+            /* The original policy: a computer on USB1 = device mode, no
+             * host anywhere. The video port hosts only when the user sets
+             * USB HOST PORT = VIDEO PORT (Ed, 2026-12-08). */
             snprintf(s_status, sizeof(s_status), "DEVICE MODE (PC ATTACHED)");
             ESP_LOGI(TAG, "USB host attached on USB1: staying in device mode");
             osd_log("USB PORT: DEVICE MODE (PC ATTACHED)");
@@ -898,7 +963,7 @@ static void role_task(void *arg)
     Serial.println("[usbhost] no PC on USB1: switching the port to USB HOST mode (CDC console off; telnet stays)");
     Serial.flush();
     vTaskDelay(pdMS_TO_TICKS(20));
-    if (!engage_host_mode()) { snprintf(s_status, sizeof(s_status), "HOST INIT FAILED"); vTaskDelete(NULL); return; }
+    if (!engage_host_mode(false)) { snprintf(s_status, sizeof(s_status), "HOST INIT FAILED"); vTaskDelete(NULL); return; }
     osd_log("USB HOST MODE ON USB1");
     for (;;) usb_host_client_handle_events(s_client, portMAX_DELAY);
 }
@@ -922,6 +987,31 @@ bool usbhost_set_hub_retry(bool all_ports)
 {
     settings()->usb_hub_retry_perport = all_ports ? 0 : 1;
     return settings_save();
+}
+
+bool usbhost_has_video_port(void)
+{
+#ifdef PIN_USB_PHY_OE_N
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool usbhost_set_port(uint8_t mode)
+{
+    if (mode > 2 || (mode == 2 && !usbhost_has_video_port())) return false;
+    settings()->usb_host_port = mode;
+    return settings_save();
+}
+
+const char *usbhost_port_label(void)
+{
+    switch (settings()->usb_host_port) {
+    case 1:  return "USB1";
+    case 2:  return usbhost_has_video_port() ? "VIDEO PORT" : "AUTO";
+    default: return "AUTO";
+    }
 }
 
 /* ---- device listing (USB DEVICES screen, `usb` console) ------------------- */
@@ -1054,6 +1144,9 @@ void usbhost_console(void (*out)(void *ctx, const char *line), void *ctx)
     snprintf(b, sizeof(b), "  hub port retry: %s (usb retry on|off; SETTINGS -> USB HUB PORT RETRY)",
              settings()->usb_hub_retry_perport ? "PER-PORT ONLY (ganged hubs refused)" : "ALL PORTS (ganged hubs cycled too, default)");
     out(ctx, b);
+    snprintf(b, sizeof(b), "  host port setting: %s (usb port auto|usb1%s; applies at the next boot)",
+             usbhost_port_label(), usbhost_has_video_port() ? "|video" : "");
+    out(ctx, b);
     if (s_msc_fail_rd || s_msc_fail_wr) {
         snprintf(b, sizeof(b), "  storage failures: %lu read, %lu write; last:",
                  (unsigned long)s_msc_fail_rd, (unsigned long)s_msc_fail_wr);
@@ -1090,6 +1183,9 @@ const char *usbhost_status_str(void) { return "DEVICE MODE"; }
 int      usbhost_list(usbhost_devinfo_t *o, int m) { (void)o; (void)m; return 0; }
 void     usbhost_console(void (*out)(void *ctx, const char *line), void *ctx) { out(ctx, "usb: not built into this variant"); }
 bool     usbhost_set_hub_retry(bool all_ports) { (void)all_ports; return false; }
+bool     usbhost_has_video_port(void) { return false; }
+bool     usbhost_set_port(uint8_t mode) { (void)mode; return false; }
+const char *usbhost_port_label(void) { return "AUTO"; }
 bool     usbhost_msc_present(void) { return false; }
 bool     usbhost_msc_capacity(uint32_t *b, uint32_t *s) { (void)b; (void)s; return false; }
 bool     usbhost_msc_read(uint32_t l, uint32_t c, uint8_t *b) { (void)l; (void)c; (void)b; return false; }

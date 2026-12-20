@@ -6,8 +6,8 @@
 // 50 MHz SOM oscillator
 create_clock -name clk50  -period 20.000 -waveform {0 10.000} [get_ports {clk}]
 
-// 100 MHz AUX/management clock (gowin_mgmt_pll)
-create_clock -name clk100 -period 10.000 -waveform {0 5.000} [get_pins {i_mgmt_pll/PLLA_inst/CLKOUT0}]
+// The DisplayPort AUX/management logic runs on clk50 itself (MGMT_DIV_LOG2 = 1
+// in top.sv); there is no 100 MHz management clock or PLL any more.
 
 // 54 MHz D-PHY PLL reference (board PLL, VCO 1350 / 25)
 create_clock -name clk54  -period 18.519 -waveform {0 9.259} [get_pins {i_sys_pll/u_pll/PLLA_inst/CLKOUT2}]
@@ -69,4 +69,18 @@ set_multicycle_path 3 -setup -from [get_pins {i_audio_out/IIR_filter/*/*/DOUT*}]
 set_multicycle_path 2 -hold  -from [get_pins {i_audio_out/IIR_filter/*/*/DOUT*}] -to [get_regs {i_audio_out/IIR_filter/*}]
 set_multicycle_path 3 -setup -from [get_pins {i_audio_out/IIR_filter/*/*/DOUT*}] -to [get_regs {i_audio_out/IIR_filter/*/*}]
 set_multicycle_path 2 -hold  -from [get_pins {i_audio_out/IIR_filter/*/*/DOUT*}] -to [get_regs {i_audio_out/IIR_filter/*/*}]
-set_clock_groups -asynchronous -group [get_clocks {clk50}] -group [get_clocks {clk100}] -group [get_clocks {clk54}] -group [get_clocks {clk_sym}] -group [get_clocks {clk_tx}] -group [get_clocks {clk_pix}] -group [get_clocks {clk_hr clk_mem clk_mem_90}]
+// Setup margin, the a2mega policy (boards/a2mega/hdl/a2mega.sdc, 2026-09-05):
+// Gowin's placer stops improving a clock once its slack is barely positive,
+// so a build that "closes" does so at +0.0x ns and the next roll does not.
+// 0.5 ns of setup uncertainty on the fabric clocks makes "0 violations" mean
+// at least 0.5 ns of real margin: REPORTED slack = real slack - 0.5.
+// Do not remove to "fix" a violation.
+set_clock_uncertainty 0.5 -setup -from [get_clocks {clk50}]
+set_clock_uncertainty 0.5 -setup -from [get_clocks {clk_sym}]
+set_clock_uncertainty 0.5 -setup -from [get_clocks {clk_tx}]
+set_clock_uncertainty 0.5 -setup -from [get_clocks {clk_pix}]
+set_clock_uncertainty 0.5 -setup -from [get_clocks {clk_hr}]
+set_clock_uncertainty 0.5 -setup -from [get_clocks {clk_mem}]
+set_clock_uncertainty 0.5 -setup -from [get_clocks {clk_mem_90}]
+
+set_clock_groups -asynchronous -group [get_clocks {clk50}] -group [get_clocks {clk54}] -group [get_clocks {clk_sym}] -group [get_clocks {clk_tx}] -group [get_clocks {clk_pix}] -group [get_clocks {clk_hr clk_mem clk_mem_90}]

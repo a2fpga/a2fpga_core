@@ -1,6 +1,6 @@
 # Gotchas & Hard-Won Lessons
 
-> Status (2026-11-30): current (2026-11-13: two Gowin synthesis entries; 2026-11-30: the OSD is the video bank, and what an MCU write stream costs a shared memory). The Ensoniq-on-DDR3 entry below was rewritten; everything
+> Status (2026-12-15): current (2026-11-13: two Gowin synthesis entries; 2026-12-15: two for V1.9.12.04-1; 2026-11-30: the OSD is the video bank, and what an MCU write stream costs a shared memory). The Ensoniq-on-DDR3 entry below was rewritten; everything
 > else was reviewed against the code in the 2026-10 audit and stands.
 
 Non-obvious traps that have each cost real debugging time. Read the relevant section before
@@ -20,6 +20,23 @@ working in these areas. **When you discover a new one, add it here** — that's 
 - **GW2AR supports distributed RAM; GW5AT does NOT** (GW5AT emits warnings and falls back to FFs).
 - `(* syn_preserve=1 *)` prevents register merging **and** distributed-RAM inference.
 - **Registered BSRAM reads are required:** `always @(posedge clk) x <= mem[addr];`
+- **Byte-enabled RAM: use one 8-bit array per lane.** Gowin V1.9.12.04-1 does not infer block
+  RAM from a single `reg [31:0] mem[]` with four per-byte `if (be[i]) mem[a][…] <= …` writes when
+  the byte enables are one-hot by construction (`4'(1 << addr[1:0])`): GW2AR synthesis stops with
+  `ERROR (IF0008) : The number(32768) of DFF used to infer "mem" exceeds the resource limit`.
+  V1.9.11.03 Education accepts the same source, and so does V1.9.12.04-1 when the enables are
+  independent, so a test of the RAM by itself passes. `syn_ramstyle = "block_ram"` does not help.
+  `hdl/support/sdpram32.sv` has been four byte lanes since 2026-12-15 (same behaviour, checked by
+  `sim/sdpram32/run.sh`; same BSRAM count on both versions).
+- **Derive every output clock of one PLL from the PLL's input in the SDC.** V1.9.12.04-1 adds the
+  PLL delay to generated clocks (3.6 ns fast corner on the GW2AR `CLKOUT`; V1.9.11.03 Education
+  and V1.9.12.01 used 0), but a `CLKOUTD` clock written with `-source` = the `CLKOUT` pin gets
+  none. The two then look 3.6 ns apart and every roll of a2n20v2 and a2n20v2-Enhanced reported
+  755 hold violations on `clk_pixel` → `clk_logic` paths. Both SDCs now derive `clk_pixel` from
+  the `clk` port, as `clk_logic` already was: same frequency, every path still analysed, slacks
+  unchanged on Education. A hold count that is identical on every roll is the sign of a
+  constraint problem, not of placement. `a2n20v2_enhanced_dualrate.sdc` keeps the old form; its
+  `clk_logic`/`clk_pixel` crossings are false paths and it closed on V1.9.12.04-1.
 - **Wire declarations inside named `generate` blocks:** Gowin creates *local implicit* wires
   if the module-level wires aren't declared **before** the generate block. Declare SSP/RGB
   wires before the generate scope.

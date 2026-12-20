@@ -5,34 +5,34 @@
 1. PnR Messages
 
   <Report Title>: PnR Report
-  <Design File>: /Users/edanuff/GitHub/a2fpga_core/.claude/worktrees/eager-austin-96ed49/boards/a2p25/impl/gwsynthesis/a2p25_dp_test.vg
-  <Physical Constraints File>: /Users/edanuff/GitHub/a2fpga_core/.claude/worktrees/eager-austin-96ed49/boards/a2p25/hdl/dp_test/a2p25_dp_test.cst
-  <Timing Constraints File>: /Users/edanuff/GitHub/a2fpga_core/.claude/worktrees/eager-austin-96ed49/boards/a2p25/hdl/dp_test/a2p25_dp_test.sdc
+  <Design File>: /private/tmp/claude-501/s/923218689248/scratchpad/copy2/boards/a2p25/impl/gwsynthesis/a2p25_dp_test.vg
+  <Physical Constraints File>: /private/tmp/claude-501/s/923218689248/scratchpad/copy2/boards/a2p25/hdl/dp_test/a2p25_dp_test.cst
+  <Timing Constraints File>: /private/tmp/claude-501/s/923218689248/scratchpad/copy2/boards/a2p25/hdl/dp_test/a2p25_dp_test.sdc
   <Tool Version>: V1.9.12.01
   <Part Number>: GW5A-LV25MG121NC1/I0
   <Device>: GW5A-25
   <Device Version>: A
-  <Created Time>:Sun Dec  6 20:52:32 2026
+  <Created Time>:Thu Dec 10 10:33:43 2026
 
 
 2. PnR Details
 
   Running placement:
-    Placement Phase 0: CPU time = 0h 0m 1s, Elapsed time = 0h 0m 2s
-    Placement Phase 1: CPU time = 0h 0m 0.852s, Elapsed time = 0h 0m 1s
-    Placement Phase 2: CPU time = 0h 0m 37s, Elapsed time = 0h 0m 46s
-    Placement Phase 3: CPU time = 0h 0m 22s, Elapsed time = 0h 0m 27s
-    Total Placement: CPU time = 0h 1m 1s, Elapsed time = 0h 1m 15s
+    Placement Phase 0: CPU time = 0h 0m 4s, Elapsed time = 0h 0m 5s
+    Placement Phase 1: CPU time = 0h 0m 0.9s, Elapsed time = 0h 0m 1s
+    Placement Phase 2: CPU time = 0h 0m 33s, Elapsed time = 0h 0m 40s
+    Placement Phase 3: CPU time = 0h 0m 16s, Elapsed time = 0h 0m 19s
+    Total Placement: CPU time = 0h 0m 54s, Elapsed time = 0h 1m 5s
  Running routing:
-    Routing Phase 0: CPU time = 0h 0m 0.013s, Elapsed time = 0h 0m 0.015s
-    Routing Phase 1: CPU time = 0h 0m 24s, Elapsed time = 0h 0m 29s
-    Routing Phase 2: CPU time = 0h 0m 0.406s, Elapsed time = 0h 0m 0.555s
+    Routing Phase 0: CPU time = 0h 0m 0.011s, Elapsed time = 0h 0m 0.011s
+    Routing Phase 1: CPU time = 0h 0m 25s, Elapsed time = 0h 0m 29s
+    Routing Phase 2: CPU time = 0h 0m 0.426s, Elapsed time = 0h 0m 0.473s
     Routing Phase 3: CPU time = 0h 0m 0s, Elapsed time = 0h 0m 0s
-    Total Routing: CPU time = 0h 0m 24s, Elapsed time = 0h 0m 29s
+    Total Routing: CPU time = 0h 0m 25s, Elapsed time = 0h 0m 30s
  Generate output files:
     CPU time = 0h 0m 5s, Elapsed time = 0h 0m 6s
 
- Total Time and Memory Usage: CPU time = 0h 1m 30s, Elapsed time = 0h 1m 50s, Peak memory usage = 875MB
+ Total Time and Memory Usage: CPU time = 0h 1m 24s, Elapsed time = 0h 1m 40s, Peak memory usage = 850MB
 
 
 3. Resource Usage Summary
@@ -40,24 +40,23 @@
   --------------------------------------------------------------------------------
   Resources                   | Usage                               | Utilization
   --------------------------------------------------------------------------------
-  Logic                       | 13241/23040                         |  58%
-    --LUT,ALU,ROM16           | 13241(12564 LUT, 677 ALU, 0 ROM16)  | -
+  Logic                       | 12680/23040                         |  56%
+    --LUT,ALU,ROM16           | 12680(11968 LUT, 712 ALU, 0 ROM16)  | -
     --SSRAM(RAM16)            | 0                                   | -
-  Register                    | 8651/23280                          |  38%
+  Register                    | 7234/23280                          |  32%
     --Logic Register as Latch | 0/23040                             |  0%
-    --Logic Register as FF    | 8649/23040                          |  38%
+    --Logic Register as FF    | 7231/23040                          |  32%
     --I/O Register as Latch   | 0/240                               |  0%
-    --I/O Register as FF      | 2/240                               |  <1%
-  CLS                         | 10298/11520                         |  90%
+    --I/O Register as FF      | 3/240                               |  2%
+  CLS                         | 9518/11520                          |  83%
   I/O Port                    | 16/86                               |  19%
   I/O Buf                     | 5                                   | -
     --Input Buf               | 2                                   | -
     --Output Buf              | 2                                   | -
     --Inout Buf               | 1                                   | -
-  BSRAM                       | 6/56                                | 11%
+  BSRAM                       | 11/56                               | 20%
+    --SDPB                    | 5
     --SDPX9B                  | 6
-  DSP                         | 0.5/28                              | 2%
-    --MULT12X12               | 1
   MIPI_DPHY                   | 1/1                                 | 100%
   ================================================================================
 
@@ -85,10 +84,10 @@
   ------------------------------------------
   Clock Resource| Usage         | Utilization 
   ------------------------------------------
-  PRIMARY       | 8/8           | 100%
+  PRIMARY       | 7/8           | 88%
   LW            | 8/8           | 100%
   GCLK_PIN      | 1/30          | 4%
-  PLLA          | 4/6           | 67%
+  PLLA          | 3/6           | 50%
   ==========================================
 
 
@@ -98,15 +97,14 @@
   Signal         | Global Clock   | Location
   -------------------------------------------
   clk50_in_d     | PRIMARY        |  TR TL BR BL
-  clk100         | PRIMARY        |  TR TL BR BL
   clk54          | PRIMARY        |  BL
-  clk_pixel      | PRIMARY        |  TL BR BL
-  clk_sym        | PRIMARY        |  TR TL BR BL
-  i_phy/n452_4   | PRIMARY        |  TL BL
+  clk_pixel      | PRIMARY        |  TR TL
+  clk_sym        | PRIMARY        |  TR TL
   i_phy/tx_clk   | PRIMARY        |  TL BL
   i_phy/u_dphy/u_mipi_dphy/rx_clk_o| PRIMARY        |  BL
-  n25027_3       | LW             |  -
-  n2908_11       | LW             |  -
+  i_phy/u_shim/gb_cnt_r_5_10| PRIMARY        |  TL BL
+  n25026_3       | LW             |  -
+  n2907_11       | LW             |  -
   por_done       | LW             |  -
   rEnable[1]     | LW             |  -
   dphy_status[2] | LW             |  -

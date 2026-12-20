@@ -153,28 +153,26 @@ IO_PORT "esp_data[7]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
 IO_LOC  "led" B10;
 IO_PORT "led" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
 
-// ---- Audio IIR filter: pin its 32 MULT12X12 to the middle-right of the one DSP
-// row (DSP_R19[0..27] is every DSP block on the GW5A-25). Left free the filter
-// landed over the DP channel-management / D-PHY cluster at the left (clk100,
-// clk_tx knife-edges) and the HyperRAM PHY's IO-edge flops drifted; the filter's
-// own paths have a 3-cycle budget (a2p25.sdc), so its cells may sit anywhere.
-// 2026-11-18 experiment, ed's hypothesis (fixed DSP positions, not density).
+// ---- Audio IIR filter: pin its 28 MULT12X12 to the LEFT end of the one DSP row
+// (DSP_R19[0..27] is every DSP block on the GW5A-25; block k sits at column
+// 3k+2 for k <= 13 and 3k+8 from 14 up, the centre gap).
+// Hard-block map this follows (displayport2 board, read from the placement
+// dump and the pin report, 2026-12-09):
+//   right edge, rows 18-33: DP AUX pads (IOR18), ESP32 link (IOR20-22),
+//     HyperRAM DQ (IOR31-33, IOB89-91) -> the DP channel-management ladder
+//     (clk100) and the HyperRAM controller settle at columns 60-91;
+//   centre, columns 39-52: the D-PHY and its lane FIFO (clk_tx, clk_sym);
+//   left, columns 1-35: the Apple II bus pads (IOL, IOT1-23): 54 MHz logic.
+// The filter has a 3-cycle budget (a2p25.sdc), so its cells may sit anywhere,
+// but its ~1,100 ALU of adders follow them. Until 2026-12-09 they were pinned
+// to blocks 11-26 (columns 35-86, from before the AUX pads moved to the right
+// edge): the filter lay across the D-PHY and the AUX ladder, and the II
+// variant closed on no roll in three (clk100, clk_hr, clk_pix; one roll
+// unroutable). Blocks 0-13 keep it left of the centre gap.
 // The cells are explicit MULT12X12 instances in hdl/support/iir_filter_gw5a.v
 // (m_q_* in IIR_filter, m_r_* in each tap), so these names hold in every
-// GowinSynthesis version; the inferred-multiply names (q_h0_0_s0 ...) they
-// replaced existed only in 1.9.12 and broke the 1.9.11.03 Education build CI
-// uses (CT1135, 2026-11-20).
-// m_q_h3/l3 (x cx[39:33] = 0) and m_q_h2/l2 (x cx[32:22] = 1) were folded away
-// when the products were inferred; as primitives they stay (32 cells, 16 blocks)
-// and are pinned just right of the others so they cannot drift left either.
-INS_LOC "i_audio_out/IIR_filter/m_q_h3" DSP_R19[25][A];
-INS_LOC "i_audio_out/IIR_filter/m_q_l3" DSP_R19[25][B];
-INS_LOC "i_audio_out/IIR_filter/m_q_h2" DSP_R19[26][A];
-INS_LOC "i_audio_out/IIR_filter/m_q_l2" DSP_R19[26][B];
-INS_LOC "i_audio_out/IIR_filter/m_q_h0" DSP_R19[11][A];
-INS_LOC "i_audio_out/IIR_filter/m_q_l0" DSP_R19[11][B];
-INS_LOC "i_audio_out/IIR_filter/m_q_h1" DSP_R19[12][A];
-INS_LOC "i_audio_out/IIR_filter/m_q_l1" DSP_R19[12][B];
+// GowinSynthesis version. m_q_h3/l3 and m_q_h2/l2 are not built: their gain
+// pieces are the constants 0 and 1 (IIR_CX_FIXED, dp_defines.v).
 INS_LOC "i_audio_out/IIR_filter/iir_tap_0/m_r_0h" DSP_R19[13][A];
 INS_LOC "i_audio_out/IIR_filter/iir_tap_0/m_r_0l" DSP_R19[13][B];
 INS_LOC "i_audio_out/IIR_filter/iir_tap_0/m_r_1h" DSP_R19[14][A];
@@ -183,6 +181,10 @@ INS_LOC "i_audio_out/IIR_filter/iir_tap_0/m_r_2h" DSP_R19[15][A];
 INS_LOC "i_audio_out/IIR_filter/iir_tap_0/m_r_2l" DSP_R19[15][B];
 INS_LOC "i_audio_out/IIR_filter/iir_tap_0/m_r_3h" DSP_R19[16][A];
 INS_LOC "i_audio_out/IIR_filter/iir_tap_0/m_r_3l" DSP_R19[16][B];
+INS_LOC "i_audio_out/IIR_filter/m_q_h0" DSP_R19[11][A];
+INS_LOC "i_audio_out/IIR_filter/m_q_l0" DSP_R19[11][B];
+INS_LOC "i_audio_out/IIR_filter/m_q_h1" DSP_R19[12][A];
+INS_LOC "i_audio_out/IIR_filter/m_q_l1" DSP_R19[12][B];
 INS_LOC "i_audio_out/IIR_filter/iir_tap_1/m_r_0h" DSP_R19[17][A];
 INS_LOC "i_audio_out/IIR_filter/iir_tap_1/m_r_0l" DSP_R19[17][B];
 INS_LOC "i_audio_out/IIR_filter/iir_tap_1/m_r_1h" DSP_R19[18][A];
@@ -199,3 +201,13 @@ INS_LOC "i_audio_out/IIR_filter/iir_tap_2/m_r_2h" DSP_R19[23][A];
 INS_LOC "i_audio_out/IIR_filter/iir_tap_2/m_r_2l" DSP_R19[23][B];
 INS_LOC "i_audio_out/IIR_filter/iir_tap_2/m_r_3h" DSP_R19[24][A];
 INS_LOC "i_audio_out/IIR_filter/iir_tap_2/m_r_3l" DSP_R19[24][B];
+
+// 48 kHz audio strobe relay (top.sv "Strobe relay"). Neither the generator
+// nor the consumers are anchored to a hard block: across rolls the sample
+// buffer has landed anywhere from column 46 to 87 and the generator from 15
+// to 53. Pinned at the centre of the die (92 x 37), the last hop is at most
+// half the die whatever the placer does (2.7 ns over 32 columns measured,
+// against 5.4 ns over 70 for the unpinned strobe).
+INS_LOC "u_aud_stb_r1" R18C46[0][A];
+INS_LOC "u_aud_stb_dp" R16C48[0][A];
+INS_LOC "u_aud_stb_cdc" R22C48[0][A];

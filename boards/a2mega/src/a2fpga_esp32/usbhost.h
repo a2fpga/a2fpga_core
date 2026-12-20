@@ -56,6 +56,13 @@ void     usbhost_console(void (*out)(void *ctx, const char *line), void *ctx);
  * cycled too (every device on it re-enumerates), false = refused. Saves the
  * settings blob; returns the save result. */
 bool     usbhost_set_hub_retry(bool all_ports);
+/* USB HOST PORT setting (settings.h usb_host_port): 0 auto, 1 USB1, 2 video
+ * port. usbhost_has_video_port(): this board has the external PHY, so 2 is
+ * meaningful. set saves the blob (false = bad mode or save failed); the new
+ * choice applies at the next boot. label = the stored choice. */
+bool     usbhost_has_video_port(void);
+bool     usbhost_set_port(uint8_t mode);
+const char *usbhost_port_label(void);
 
 /* USB mass storage (first MSC device, LUN 0, 512-byte blocks). The
  * read/write helpers block and may be called from any task except the

@@ -127,6 +127,11 @@ module dp_dphy_tx #(
         end
     endgenerate
     assign eff_cnt = gb_cnt_r + (sym_vld_i ? 6'd20 : 6'd0);
+    // eff_cnt < 16, without the adder: a pull adds 20, so the level can only
+    // be short when nothing arrived and fewer than 16 bits are held. This
+    // gates the clock enable of all 144 buffer flops, and through the adder
+    // it was the clk_tx critical family (12-10).
+    wire gb_short_w = !sym_vld_i && (gb_cnt_r[5:4] == 2'b00);
 
     integer li;
 
@@ -202,7 +207,7 @@ module dp_dphy_tx #(
                         hstxd_vld_o  <= 1'b0;
                         phy_active_o <= 1'b0;
                     end else begin
-                        if (eff_cnt < 6'd16) begin
+                        if (gb_short_w) begin
                             gb_underflow_o <= 1'b1;   // supply contract broken
                         end else begin
                             d0ln_hstxd_o <= lane_mask[0] ? gb_merged[0][15:0] : 16'h0;

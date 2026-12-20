@@ -151,6 +151,7 @@
         <File path="../../hdl/support/uart_rx.v" type="file.verilog" enable="1"/>
         <File path="../../hdl/support/uart_tx.v" type="file.verilog" enable="1"/>
         <File path="../../hdl/uthernet2/uthernet2.sv" type="file.verilog" enable="1"/>
+        <File path="../../hdl/uthernet2/uthernet2_buf_psram.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/video/apple_video.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/video/apple_video_gen.sv" type="file.verilog" enable="1"/>
         <File path="../../hdl/video/direct_display.sv" type="file.verilog" enable="1"/>
@@ -171,6 +172,7 @@
         <File path="../../hdl/f18a/f18a_sprites.vhd" type="file.vhdl" enable="1"/>
         <File path="../../hdl/f18a/f18a_tile_linebuf_bsram.vhd" type="file.vhdl" enable="1"/>
         <File path="../../hdl/f18a/f18a_tiles.vhd" type="file.vhdl" enable="1"/>
+        <File path="../../hdl/f18a/f18a_mul8x8_gw5a.v" type="file.verilog" enable="1"/>
         <File path="../../hdl/f18a/f18a_version.vhd" type="file.vhdl" enable="1"/>
         <File path="../../hdl/f18a/f18a_vram.vhd" type="file.vhdl" enable="1"/>
         <File path="../../hdl/ssc/ssc_rom.vhd" type="file.vhdl" enable="1"/>
@@ -180,6 +182,7 @@
         <File path="hdl/usb_hid_host/usb_hid_host_rom.mem" type="file.other" enable="1"/>
         <File path="../../hdl/disk/diskii.hex" type="file.other" enable="1"/>
         <File path="../../hdl/disk/hdd_rom.hex" type="file.other" enable="1"/>
+        <File path="../../hdl/disk/hdd_sp_rom.hex" type="file.other" enable="1"/>
         <File path="../../hdl/slots/slots.hex" type="file.other" enable="1"/>
         <File path="../../hdl/video/video.hex" type="file.other" enable="1"/>
         <File path="../../hdl/displayport/video/video_sched_1080p_2l.hex" type="file.other" enable="1"/>

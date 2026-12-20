@@ -21,7 +21,8 @@
 `timescale 1ns / 1ps
 
 module dp_aux_pad #(
-    parameter AUX_TLVDS = 1
+    parameter AUX_TLVDS = 1,
+    parameter MGMT_DIV_LOG2 = 0    // clk100 is really 100 MHz >> this
 )(
     input  wire clk100,
     inout  wire dp_aux_p,     // G15 (pair master when AUX_TLVDS=1)
@@ -46,7 +47,7 @@ module dp_aux_pad #(
             if (!auxch_tri)
                 out_last <= auxch_out;
             if (auxch_tri && !tri_d)
-                park_cnt <= 9'd250;          // 2.5 us @ 100 MHz
+                park_cnt <= 9'd250 >> MGMT_DIV_LOG2;   // 2.5 us
             else if (park_cnt != 9'd0)
                 park_cnt <= park_cnt - 9'd1;
         end

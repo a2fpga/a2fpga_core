@@ -1,0 +1,578 @@
+;
+; hdd_sp_rom.a65 — SmartPort + ProDOS block-device firmware for the A2FPGA HDD
+; card (hdl/disk/hdd.sv built with SMARTPORT = 1). Assemble with ACME:
+;
+;   acme hdd_sp_rom.a65         (produces hdd_sp_rom.bin, 2048 bytes)
+;
+; then convert to hdd_sp_rom.hex, 16 bytes a line:
+;
+;   xxd -p -c16 -u hdd_sp_rom.bin | sed 's/../& /g; s/ $//' > hdd_sp_rom.hex
+;
+; The ProDOS driver and boot code are those of hdd_rom.a65 (adapted from
+; AppleWin's firmware/HDD/hddrvr.a65, GPL v2 or later, Copyright (c) 2005
+; Robert Hoem, mods Tom Charlesworth); this file is likewise
+; GPL-2.0-or-later. What it adds is a SmartPort interface, so GS/OS can
+; address volumes past the 65535 blocks (32 MB) a ProDOS block call reaches:
+; SmartPort READBLOCK/WRITEBLOCK carry a 3-byte block number.
+;
+; The code does not fit the 256-byte slot page, so the card claims the shared
+; expansion ROM space. Image layout (2048 bytes):
+;
+;   $000-$6FF  $C800-$CEFF  the driver proper (absolute code)
+;   $700-$7FF  $Cn00-$CnFF  the slot page: signature, entry stubs, trailer
+;                           (position independent; also seen at $CF00-$CFFF)
+;
+; Card registers (s = slot), as hdd_rom.a65 plus the SMARTPORT additions:
+;   $C0s0 (r)   EXECUTE
+;   $C0s1 (r)   STATUS: b7 busy, b6 selected unit write-protected,
+;               b5 selected unit on line, b0 error, b1 the card has four
+;               units (else two)
+;   $C0s2 (r/w) COMMAND (0=status 1=read 2=write 3=format)
+;   $C0s3 (r/w) UNIT NUMBER (b7 = unit bit 0, b0 = unit bit 1)
+;   $C0s6 (r/w) BLOCK NUMBER bits 7:0
+;   $C0s7 (r/w) BLOCK NUMBER bits 15:8
+;   $C0s8 (r/w) NEXTBYTE
+;   $C0s9 (r)   unit size in blocks, low  (saturated to 16 bits, for ProDOS)
+;   $C0sA (r)   unit size in blocks, high
+;   $C0sB (r)   ProDOS result code of last EXECUTE
+;   $C0sC (r/w) BLOCK NUMBER bits 23:16
+;   $C0sD (r)   unit size in blocks, bits 7:0   (not saturated)
+;   $C0sE (r)   unit size in blocks, bits 15:8
+;   $C0sF (r)   unit size in blocks, bits 23:16
+;
+; $Cn07 is $00 (SmartPort) in this image. The card can present $3C there
+; instead (hdd.sv smartport_en_i = 0), which hides SmartPort and lets a
+; ][, ][+ or unenhanced IIe autoboot from the card as with hdd_rom.a65.
+;
+!cpu 6502
+!to "hdd_sp_rom.bin", plain
+
+; card registers, indexed by X = slot<<4
+hd_execute   = $c080
+hd_status    = $c081      ; b7=busy b6=write-protected b5=on line b0=error
+hd_command   = $c082
+hd_unitnum   = $c083
+hd_diskblock = $c086
+hd_nextbyte  = $c088
+hd_sizelo    = $c089
+hd_sizehi    = $c08a
+hd_result    = $c08b
+hd_blockx    = $c08c
+hd_rawsize   = $c08d      ; 3 bytes, low first
+
+; ProDOS block-device parameter area (the SmartPort path saves and restores
+; these six bytes and then uses them the same way)
+command   = $42
+unitnum   = $43
+memblock  = $44
+diskblock = $46
+
+floppy_slot = $C500   ; Disk II boot ROM
+OS      = $0801
+BUTTON0 = $C061
+C8OFF   = $CFFF
+
+PRODOS_NOT_READY = $2F
+
+; SmartPort result codes
+SP_BADCMD  = $01
+SP_BADUNIT = $11
+SP_BADCTL  = $21
+
+; SmartPort entry stack frame, as seen after TSX in sp_entry
+F_SLOT  = $0101   ; slot << 4
+F_ZP    = $0102   ; $42..$47 saved (6 bytes)
+F_CNTLO = $0108   ; bytes transferred, low  -> X on return
+F_ERR   = $0109   ; result code             -> A on return
+F_P     = $010A   ; caller's P (pushed by the slot page)
+F_RET   = $010B   ; return address - 1 (2 bytes)
+
+;======================================================================
+* = $C800
+
+;----------------------------------------------------------------------
+; blockio: run the command in $42..$47 on the card and move the data.
+; Pre:  X = slot<<4, hd_blockx already written
+; Post: C = error, A = result code ($00 = ok); X preserved
+;----------------------------------------------------------------------
+blockio
+ lda command
+ sta hd_command,x     ; resets the sector buffer pointer
+ lda unitnum
+ sta hd_unitnum,x
+ lda diskblock
+ sta hd_diskblock,x
+ lda diskblock+1
+ sta hd_diskblock+1,x
+ lda command
+ cmp #2
+ bne +
+ jsr copyout          ; WRITE: fill the sector buffer first
++ lda hd_execute,x    ; run it
+- lda hd_status,x     ; b7 = busy while the MCU serves the block
+ bmi -
+ lsr                  ; C = b0 = error
+ bcs bio_err
+ lda command
+ cmp #1
+ bne bio_ok
+ jsr copyin           ; READ ok: stream the sector buffer out
+bio_ok
+ lda #0
+ clc
+ rts
+bio_err
+ lda hd_result,x
+ sec
+ rts
+
+; sector buffer -> (memblock), 512 bytes
+copyin
+ ldy #0
+- lda hd_nextbyte,x
+ sta (memblock),y
+ iny
+ bne -
+ inc memblock+1
+- lda hd_nextbyte,x
+ sta (memblock),y
+ iny
+ bne -
+ dec memblock+1
+ rts
+
+; (memblock) -> sector buffer, 512 bytes
+copyout
+ ldy #0
+- lda (memblock),y
+ sta hd_nextbyte,x
+ iny
+ bne -
+ inc memblock+1
+- lda (memblock),y
+ sta hd_nextbyte,x
+ iny
+ bne -
+ dec memblock+1
+ rts
+
+;----------------------------------------------------------------------
+; Boot. Pre: X = slot<<4, caller's P on the stack.
+;----------------------------------------------------------------------
+boot
+ plp
+ lda #0
+ sta hd_blockx,x
+ sta hd_unitnum,x     ; b7=0 => disk 1
+ sta hd_command,x     ; STATUS; stays latched across the retries below
+ sta diskblock        ; 16-bit retry budget, ~15 s at 1 MHz
+ sta diskblock+1
+statwait
+ lda hd_execute,x     ; STATUS is immediate (no busy)
+ lda hd_status,x
+ lsr                  ; C = error
+ bcc hdboot
+; NO_DEVICE ($28): storage is up and this unit has nothing -> floppy now.
+; NOT_READY ($2F): storage still coming up -> keep polling unless button 0
+; (open-apple) is held or the budget runs out.
+ lda hd_result,x
+ cmp #PRODOS_NOT_READY
+ bne bootfloppy
+ bit BUTTON0
+ bmi bootfloppy
+ ldy #40
+- dey
+ bne -
+ dec diskblock
+ bne statwait
+ dec diskblock+1
+ bne statwait
+bootfloppy
+ jmp floppy_slot
+
+; image ready: read block 0 of disk 1 to $0800 and run it
+hdboot
+ lda #0
+ sta unitnum
+ sta memblock
+ sta diskblock
+ sta diskblock+1
+ lda #8
+ sta memblock+1
+ lda #1
+ sta command          ; READ
+ jsr blockio
+ bcs bootfloppy
+ bit BUTTON0          ; button 0 pressed? boot the floppy instead
+ bmi bootfloppy
+ jmp OS               ; Pre: X = slot<<4
+
+;----------------------------------------------------------------------
+; ProDOS block driver. Pre: X = slot<<4, caller's P on the stack,
+; $42..$47 = command, unit, buffer, block.
+; Post: C = error, A = result code; STATUS: X/Y = unit size in blocks
+;----------------------------------------------------------------------
+pd_entry
+ lda #0
+ sta hd_blockx,x      ; a ProDOS call reaches blocks 0..65535 only
+ lda unitnum
+ pha
+ and #$80             ; drive bit only: b0 of the card's unit register
+ sta unitnum          ; selects units 3 and 4, which ProDOS cannot name
+ jsr blockio
+ tay                  ; result code (C untouched from here to the BCS)
+ pla
+ sta unitnum
+ tya
+ bcs pd_done
+ ldy command
+ bne pd_ok
+ lda hd_sizehi,x      ; STATUS ok: X/Y = size (saturated to $FFFF)
+ tay
+ lda hd_sizelo,x
+ tax
+pd_ok
+ lda #0
+pd_done
+ plp                  ; caller's interrupt state
+ cmp #1               ; C = (A != 0)
+ ora #0               ; N/Z from A, C kept
+ rts
+
+;----------------------------------------------------------------------
+; SmartPort dispatcher. Pre: X = slot<<4; stack = caller's P, then the
+; return address - 1 of the JSR, which is followed inline by
+;   +1 command number   +2,+3 address of the parameter list
+; (extended commands, $40+, carry a 4-byte address: not supported, but the
+; return address still has to step over it).
+; Post: C = error, A = result code, X/Y = bytes transferred
+;----------------------------------------------------------------------
+sp_entry
+ pha                  ; F_ERR
+ pha                  ; F_CNTLO
+ ldy #5
+- lda command,y       ; save $47..$42
+ pha
+ dey
+ bpl -
+ txa
+ pha                  ; F_SLOT
+ tsx
+
+ lda F_RET,x
+ sta memblock
+ lda F_RET+1,x
+ sta memblock+1
+ ldy #1
+ lda (memblock),y
+ sta command          ; command number
+ iny
+ lda (memblock),y
+ sta diskblock        ; parameter list address
+ iny
+ lda (memblock),y
+ sta diskblock+1
+
+ lda command          ; step the return address over the inline bytes:
+ and #$40             ; 3 of them, 5 for an extended command
+ beq +
+ lda #2
++ clc
+ adc #3
+ adc F_RET,x
+ sta F_RET,x
+ bcc +
+ inc F_RET+1,x
++
+ lda #0
+ sta F_CNTLO,x
+ lda diskblock
+ sta memblock         ; memblock -> parameter list
+ lda diskblock+1
+ sta memblock+1
+ lda F_SLOT,x
+ tax                  ; X = slot<<4 again
+
+ ldy #1
+ lda (memblock),y
+ sta unitnum          ; SmartPort unit number (0 = the SmartPort itself)
+
+ lda command
+ beq sp_status
+ cmp #6
+ bcs sp_badcmd        ; character-device and extended commands
+ cmp #5
+ beq sp_ok            ; INIT
+ cmp #4
+ beq sp_badctl        ; CONTROL: no control codes
+ jsr sel_unit         ; READBLOCK, WRITEBLOCK, FORMAT need a real unit
+ bcs sp_badunit
+ lda command
+ cmp #3
+ beq sp_ok            ; FORMAT: accepted as a no-op, like the card's
+
+; READBLOCK / WRITEBLOCK: list = count, unit, buffer (2), block (3)
+ ldy #2
+ lda (memblock),y
+ pha
+ iny
+ lda (memblock),y
+ pha
+ iny
+ lda (memblock),y
+ sta diskblock
+ iny
+ lda (memblock),y
+ sta diskblock+1
+ iny
+ lda (memblock),y
+ sta hd_blockx,x
+ pla
+ sta memblock+1
+ pla
+ sta memblock
+ jsr blockio
+ bcs sp_fail
+ ldy #2               ; $0200 bytes transferred
+ lda #0
+ beq sp_exit          ; always
+
+sp_badcmd
+ lda #SP_BADCMD
+ bne sp_fail
+sp_badunit
+ lda #SP_BADUNIT
+ bne sp_fail
+sp_badctl
+ lda #SP_BADCTL
+ bne sp_fail
+
+sp_ok
+ lda #0
+sp_ok_cnt             ; A = bytes transferred (< 256), no error
+ tsx
+ sta F_CNTLO,x
+ lda #0
+sp_fail               ; A = result code
+ ldy #0
+sp_exit               ; A = result code, Y = bytes transferred high
+ tsx
+ sta F_ERR,x
+ pla                  ; F_SLOT
+ ldx #0
+- pla                 ; restore $42..$47
+ sta command,x
+ inx
+ cpx #6
+ bne -
+ pla
+ tax                  ; bytes transferred, low
+ pla                  ; result code
+ plp                  ; caller's interrupt state
+ cmp #1               ; C = (A != 0)
+ ora #0               ; N/Z from A, C kept
+ rts
+
+; STATUS: list = count, unit, status list address (2), status code
+sp_status
+ ldy #4
+ lda (memblock),y
+ sta command          ; status code
+ ldy #2
+ lda (memblock),y
+ pha
+ iny
+ lda (memblock),y
+ sta memblock+1
+ pla
+ sta memblock         ; memblock -> status list
+ lda unitnum
+ bne st_dev
+
+; unit 0: the SmartPort itself. Code 0 only: 8 bytes.
+ lda command
+ bne sp_badctl
+ ldy #7
+- lda host_status,y
+ sta (memblock),y
+ dey
+ bpl -
+ jsr unit_count
+ ldy #0
+ sta (memblock),y     ; devices: 2 or 4, as the card says
+ lda #8
+ bne sp_ok_cnt        ; always
+
+st_dev
+ jsr sel_unit
+ bcs sp_badunit
+ lda command
+ beq st_dev0          ; code 0: device status, 4 bytes
+ cmp #3
+ bne sp_badctl        ; code 3: device information block, 25 bytes
+ ldy #24
+- lda dib_tail-4,y    ; bytes 4..24: name, type, version
+ sta (memblock),y
+ dey
+ cpy #4
+ bcs -
+ lda #25
+ bne +
+st_dev0
+ lda #4
++ pha                 ; bytes transferred
+
+; general status byte and block count (the first 4 bytes of both lists)
+ lda hd_status,x
+ and #$60             ; b6 write-protected, b5 on line
+ ldy #$E8             ; off line: block device, no disk
+ cmp #$20
+ bne +
+ ldy #$F8             ; on line, read/write/format
++ cmp #$60
+ bne +
+ ldy #$B4             ; on line, write-protected
++ tya
+ ldy #0
+ sta (memblock),y
+ and #$10
+ bne st_size
+ lda #0               ; no disk: 0 blocks
+ iny
+ sta (memblock),y
+ iny
+ sta (memblock),y
+ iny
+ sta (memblock),y
+ bne st_done          ; always (Y = 3)
+st_size
+ iny
+ lda hd_rawsize,x
+ sta (memblock),y
+ iny
+ lda hd_rawsize+1,x
+ sta (memblock),y
+ iny
+ lda hd_rawsize+2,x
+ sta (memblock),y
+st_done
+ pla
+ jmp sp_ok_cnt
+
+;----------------------------------------------------------------------
+; sel_unit: SmartPort unit number in unitnum (1..4) -> the card's unit
+; byte in unitnum (b7 = unit bit 0, b0 = unit bit 1: $00 $80 $01 $81),
+; written to the card so STATUS and the size registers read that unit.
+; C = 1: no such unit (the card has 2 or 4, see unit_count).
+;----------------------------------------------------------------------
+sel_unit
+ ldy unitnum
+ dey                  ; 1 -> 0 ... 4 -> 3, 0 -> $FF
+ jsr unit_count
+ sta unitnum
+ cpy unitnum
+ bcs +                ; C = 1: out of range
+ tya
+ lsr                  ; A = unit bit 1, C = unit bit 0
+ bcc ++
+ ora #$80
+ clc
+++ sta unitnum
+ sta hd_unitnum,x
++ rts
+
+; unit_count: A = number of units on the card (2 or 4). X = slot<<4.
+unit_count
+ lda hd_status,x
+ and #$02             ; b1 = four units
+ clc
+ adc #2
+ rts
+
+;----------------------------------------------------------------------
+; data
+;----------------------------------------------------------------------
+host_status
+ !byte 2              ; devices (overwritten with unit_count)
+ !byte $40            ; no interrupt sent
+ !word $0000          ; vendor
+ !word $0100          ; version
+ !word $0000          ; reserved
+
+dib_tail              ; device information block, bytes 4..24
+ !byte 9              ; name length
+ !text "A2FPGA HD       "   ; 16 characters, space padded
+ !byte $02            ; type: hard disk
+ !byte $20            ; subtype: not removable, no extended calls
+ !word $0100          ; firmware version
+
+c8_end
+!if c8_end > $CF00 { !error "expansion ROM code overruns the slot page" }
+!fill $CF00 - c8_end, $FF
+
+;======================================================================
+; Slot page ($Cn00). Position independent: relative branches only, and
+; absolute jumps into the expansion ROM once the card owns it.
+;======================================================================
+* = $CF00
+
+; Autoboot / ProDOS device signature: $Cn01=$20 $Cn03=$00 $Cn05=$03, and
+; $Cn07=$00 for SmartPort (the card can serve $3C here instead).
+slot_start
+ lda #$20
+ lda #$00
+ lda #$03
+ lda #$00
+ bpl s_boot           ; $00 and $3C are both positive
+
+s_prodos              ; $Cn0A - ProDOS block driver entry ($CnFF)
+ sec
+ bcs s_pd
+s_smartport           ; $Cn0D - SmartPort entry (ProDOS entry + 3)
+ lda #2
+ bne s_go
+s_pd
+ lda #1
+ bne s_go
+s_boot
+ lda #0
+s_go
+ php
+ sei                  ; ints off: we play stack/ZP games
+ bit C8OFF            ; everybody out of $C800; the fetches below claim it
+ tay                  ; Y = entry kind
+ ; find $Cn from a JSR return address. ZP $00 is read/writeable whatever
+ ; the ALTZP/RAMRD/RAMWRT/LC state, so build an RTS there and call it.
+ lda $00
+ ldx #$60             ; opcode RTS
+ stx $00
+ jsr $0000
+ sta $00              ; restore $00
+ tsx
+ lda $0100,x          ; $Cn
+ asl
+ asl
+ asl
+ asl
+ tax                  ; X = $n0
+ cpy #1
+ bcc s_jboot
+ beq s_jpd
+ jmp sp_entry
+s_jpd
+ jmp pd_entry
+s_jboot
+ jmp boot
+
+!if s_prodos != $CF0A { !error "ProDOS entry must be at $Cn0A" }
+!if s_smartport != $CF0D { !error "SmartPort entry must be ProDOS entry + 3" }
+
+slot_end
+!if slot_end > $CFFB { !error "slot page code overruns the trailer" }
+!fill $CFFB - slot_end, $FF
+
+* = $CFFB
+ !byte $00   ; $CnFB: SmartPort ID type (no extended calls, not SCSI, not RAM)
+ !word $0000 ; $CnFC: block count 0 => ProDOS issues a STATUS call for the size
+ !byte $D7   ; $CnFE: removable, interruptable, 2 volumes, write/read/status
+ !byte $0A   ; $CnFF: low byte of the ProDOS driver entry

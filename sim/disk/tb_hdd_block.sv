@@ -37,7 +37,8 @@ module tb_hdd_block;
         .rd_en_o(rd_en_o),
         .ram_hdd_if(ram_if),
         .volumes(volumes),
-        .storage_settled_i(1'b1)
+        .storage_settled_i(1'b1),
+        .smartport_en_i(1'b0)
     );
 
     // ---- bus interface defaults ------------------------------------------

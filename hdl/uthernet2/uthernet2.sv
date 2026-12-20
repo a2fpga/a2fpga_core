@@ -26,7 +26,13 @@
 
 module Uthernet2 #(
     parameter bit [7:0] ID = 5,
-    parameter bit ENABLE = 1'b1
+    parameter bit ENABLE = 1'b1,
+    // 0: the 16 KB TX/RX buffers are 8 block RAMs in this module.
+    // 1: they live in external PSRAM/HyperRAM behind the mem_* port
+    //    (uthernet2_buf_psram.sv); only the 2 KB register page is a block RAM.
+    //    Needs the host link's early read-start notice (w5100_host_rd_start).
+    parameter bit BUF_EXTERNAL = 1'b0,
+    parameter int MEM_ADDR_WIDTH = 21
 ) (
     a2bus_if.slave a2bus_if,
     slot_if.card slot_if,
@@ -43,6 +49,25 @@ module Uthernet2 #(
     input  wire [15:0] w5100_host_addr,    // W5100 address (0x0000-0x7FFF)
     input  wire [7:0]  w5100_host_wdata,
     output wire [7:0]  w5100_host_rdata,
+    // BUF_EXTERNAL only (tie 0 otherwise): see esp32_ospi_connector
+    input  wire        w5100_host_rd_start,
+    input  wire [15:0] w5100_host_rd_start_addr,
+    input  wire        w5100_host_rd_sel,
+
+    // BUF_EXTERNAL memory port (client side; leave open otherwise)
+    output wire                      mem_rd_o,
+    output wire                      mem_wr_o,
+    output wire [MEM_ADDR_WIDTH-1:0] mem_addr_o,
+    output wire [31:0]               mem_data_o,
+    output wire [3:0]                mem_be_o,
+    input  wire                      mem_available_i,
+    input  wire                      mem_ready_i,
+    input  wire [31:0]               mem_q_i,
+    // BUF_EXTERNAL debug (saturating): Apple II data reads whose buffer word
+    // was not there in time; host reads likewise; writes lost to a full queue
+    output reg  [7:0]  dbg_buf_a_late,
+    output reg  [7:0]  dbg_buf_h_late,
+    output wire [7:0]  dbg_buf_wr_drop,
 
     // Per-socket command-pending doorbell (set on Apple II write to Sn_CR)
     output reg  [3:0]  cmd_pending_o,
@@ -138,11 +163,21 @@ module Uthernet2 #(
     wire [13:0] a_buf_i = data_addr_r[13:0];
     wire        a_we   = data_access && !a2bus_if.rw_n;
 
+    // Port B (BL616 host, SPI SPACE 3) region decode -- W5100 addresses.
+    // Declared BEFORE the generate below: the buffer store's port connections
+    // reference b_buf / b_buf_i, and Gowin turns a name used in a port
+    // connection ahead of its declaration into an undriven implicit 1-bit
+    // wire local to the generate block (host buffer access dead, 2026-12-10).
+    wire        b_reg  = (w5100_host_addr[15:11] == 5'd0);
+    wire        b_buf  = (w5100_host_addr[15:14] == 2'b01);
+    wire [10:0] b_reg_i = w5100_host_addr[10:0];
+    wire [13:0] b_buf_i = w5100_host_addr[13:0];
+
     reg [7:0] a_reg_q, a_buf_q;
     reg       a_reg_sel_q, a_buf_sel_q;
     reg [7:0] b_reg_q, b_buf_q;
     reg       b_reg_sel_q, b_buf_sel_q;
-    generate if (ENABLE) begin : g_w5100_ram
+    generate if (ENABLE && !BUF_EXTERNAL) begin : g_w5100_ram
     (* syn_ramstyle="block_ram" *) reg [7:0] reg_mem [0:2047];    // 0x0000-0x07FF
     (* syn_ramstyle="block_ram" *) reg [7:0] buf_mem [0:16383];   // 0x4000-0x7FFF
     always @(posedge a2bus_if.clk_logic) begin
@@ -157,7 +192,90 @@ module Uthernet2 #(
         b_reg_sel_q <= b_reg;
         b_buf_sel_q <= b_buf;
     end
+    assign mem_rd_o = 1'b0;
+    assign mem_wr_o = 1'b0;
+    assign mem_addr_o = '0;
+    assign mem_data_o = 32'd0;
+    assign mem_be_o = 4'd0;
+    assign dbg_buf_wr_drop = 8'd0;
+    always @(posedge a2bus_if.clk_logic) begin dbg_buf_a_late <= 8'd0; dbg_buf_h_late <= 8'd0; end
+    end else if (ENABLE) begin : g_w5100_ext
+    // Register page in one block RAM; the buffers in external memory.
+    (* syn_ramstyle="block_ram" *) reg [7:0] reg_mem [0:2047];    // 0x0000-0x07FF
+    wire [7:0] xa_q_w, xh_q_w;
+    wire       xa_ok_w, xh_ok_w;
+    always @(posedge a2bus_if.clk_logic) begin
+        if (a_we && a_reg) reg_mem[a_reg_i] <= a2bus_if.data; else a_reg_q <= reg_mem[a_reg_i];
+        a_buf_q     <= xa_q_w;
+        a_reg_sel_q <= a_reg;
+        a_buf_sel_q <= a_buf;
+    end
+    always @(posedge a2bus_if.clk_logic) begin
+        if (w5100_host_wr && b_reg) reg_mem[b_reg_i] <= w5100_host_wdata; else b_reg_q <= reg_mem[b_reg_i];
+        b_reg_sel_q <= b_reg;
+        b_buf_sel_q <= b_buf;
+    end
+    always @(*) b_buf_q = xh_q_w;      // already registered in the store
+
+    uthernet2_buf_psram #(
+        .MEM_ADDR_WIDTH(MEM_ADDR_WIDTH)
+    ) buf_store (
+        .clk(a2bus_if.clk_logic),
+        .rst_n(a2bus_if.device_reset_n),
+
+        .a_ptr_valid_i(a_buf),
+        .a_ptr_i(a_buf_i),
+        .a_q_o(xa_q_w),
+        .a_ok_o(xa_ok_w),
+        .a_wr_i(a_we && a_buf),
+        .a_wdata_i(a2bus_if.data),
+
+        .h_start_i(w5100_host_rd_start && (w5100_host_rd_start_addr[15:14] == 2'b01)),
+        .h_start_addr_i(w5100_host_rd_start_addr[13:0]),
+        .h_rd_sel_i(w5100_host_rd_sel && !w5100_host_wr && b_buf),
+        .h_rd_addr_i(b_buf_i),
+        .h_q_o(xh_q_w),
+        .h_ok_o(xh_ok_w),
+        .h_wr_i(w5100_host_wr && b_buf),
+        .h_waddr_i(b_buf_i),
+        .h_wdata_i(w5100_host_wdata),
+
+        .mem_rd_o(mem_rd_o),
+        .mem_wr_o(mem_wr_o),
+        .mem_addr_o(mem_addr_o),
+        .mem_data_o(mem_data_o),
+        .mem_be_o(mem_be_o),
+        .mem_available_i(mem_available_i),
+        .mem_ready_i(mem_ready_i),
+        .mem_q_i(mem_q_i),
+
+        .dbg_wr_drop_o(dbg_buf_wr_drop)
+    );
+
+    // late-data counters (for bring-up: both should stay 0)
+    reg h_addr_chg_r;
+    reg [13:0] h_addr_q_r;
+    always @(posedge a2bus_if.clk_logic) begin
+        h_addr_q_r   <= b_buf_i;
+        h_addr_chg_r <= w5100_host_rd_sel && !w5100_host_wr && b_buf && (b_buf_i != h_addr_q_r);
+        if (!a2bus_if.device_reset_n) begin
+            dbg_buf_a_late <= 8'd0;
+            dbg_buf_h_late <= 8'd0;
+        end else begin
+            if (data_access && a2bus_if.rw_n && a_buf && !xa_ok_w && dbg_buf_a_late != 8'hFF)
+                dbg_buf_a_late <= dbg_buf_a_late + 8'd1;
+            if (h_addr_chg_r && !xh_ok_w && dbg_buf_h_late != 8'hFF)
+                dbg_buf_h_late <= dbg_buf_h_late + 8'd1;
+        end
+    end
     end else begin : g_no_w5100_ram
+    assign mem_rd_o = 1'b0;
+    assign mem_wr_o = 1'b0;
+    assign mem_addr_o = '0;
+    assign mem_data_o = 32'd0;
+    assign mem_be_o = 4'd0;
+    assign dbg_buf_wr_drop = 8'd0;
+    always @(posedge a2bus_if.clk_logic) begin dbg_buf_a_late <= 8'd0; dbg_buf_h_late <= 8'd0; end
     always @(posedge a2bus_if.clk_logic) begin
         a_reg_q <= 8'h00; a_buf_q <= 8'h00; a_reg_sel_q <= 1'b0; a_buf_sel_q <= 1'b0;
         b_reg_q <= 8'h00; b_buf_q <= 8'h00; b_reg_sel_q <= 1'b0; b_buf_sel_q <= 1'b0;
@@ -165,11 +283,6 @@ module Uthernet2 #(
     end endgenerate
     wire [7:0] a_q = a_reg_sel_q ? a_reg_q : a_buf_sel_q ? a_buf_q : 8'h00;
 
-    // Port B (BL616 host, SPI SPACE 3) region decode -- W5100 addresses
-    wire        b_reg  = (w5100_host_addr[15:11] == 5'd0);
-    wire        b_buf  = (w5100_host_addr[15:14] == 2'b01);
-    wire [10:0] b_reg_i = w5100_host_addr[10:0];
-    wire [13:0] b_buf_i = w5100_host_addr[13:0];
 
     assign w5100_host_rdata = b_reg_sel_q ? b_reg_q : b_buf_sel_q ? b_buf_q : 8'h00;
 

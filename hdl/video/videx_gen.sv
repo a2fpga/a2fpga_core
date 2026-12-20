@@ -127,7 +127,8 @@ module videx_gen (
 
     // row = scanline / 9 via (y * 57) >> 9, exact for 0-215
     wire [7:0]  y_w      = pixel_stream.scanline[7:0];
-    wire [13:0] div9_w   = y_w * 8'd57;
+    // y * 57 as shifts and adds (64 - 8 + 1): a product here takes a DSP cell
+    wire [13:0] div9_w   = {y_w, 6'b0} - {3'b0, y_w, 3'b0} + {6'b0, y_w};
     wire [4:0]  row_w    = div9_w[13:9];
     wire [7:0]  row_x9_w = {row_w, 3'b0} + {3'b0, row_w};
     wire [3:0]  sub_w    = 4'(y_w - row_x9_w);

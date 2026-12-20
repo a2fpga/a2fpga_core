@@ -51,7 +51,7 @@ module top #(
     parameter bit ENSONIQ_MONO_MIX = 0, // If true, mono mix is used instead of stereo
 
     parameter int GS = 0,                       // Apple IIgs mode
-    parameter int ENABLE_FILTER = 0,            // Enable audio filtering
+    parameter int ENABLE_FILTER = `A2_FEATURE_AUDIO_FILTER,   // audio_out IIR low-pass + DC blocker on clk_logic ahead of the CDC (a2mega_profile.vh)
     parameter int ENABLE_DENOISE = 0,           // Enable denoise of clocks
     parameter bit CLEAR_APPLE_VIDEO_RAM = 1,    // Clear video ram on startup
     parameter bit HDMI_SLEEP_ENABLE = 0,        // Sleep HDMI output on CPU stop
@@ -261,6 +261,39 @@ module top #(
     // docs/BRINGUP_1_0A5_PLAN.md 4.2 / 6. The board PLL's clk_logic is
     // left unused.
     wire clk_mem_w, clk_mem_90_w, hr_pll_lock_w;
+`ifdef A2MEGA_HR_PLL_PLLA
+    // GW5AT-60B: the die's PLLA cannot reach a 108 MHz multiple with an
+    // integer +90 degree sibling from the 50 MHz crystal (PFD 19-87.5 MHz),
+    // so the board PLLA makes 54 MHz first and the HyperRAM PLLA runs from
+    // that: VCO 54 x 20 = 1080 MHz, /20 = 54 MHz clk_logic, /10 = 108 MHz
+    // CK, + its 90-degree copy. The cascade a2mega_psram_test proved on the
+    // 60K SOM at CK 108 (BRINGUP_1_0A5_PLAN.md 6, 2026-11-27) and the a2p25
+    // uses. The board PLLA's 27 / 135 MHz taps are unused.
+    wire clk54_board_w, board_pll_lock_w, hr_pll1_lock_w;
+    clk_pll i_board_pll (
+        .lock    (board_pll_lock_w),
+        .clkout0 (),
+        .clkout1 (),
+        .clkout2 (clk54_board_w),
+        .clkin   (clk)
+    );
+    hr_clk_pll #(
+        .IDIV        (1),
+        .MDIV        (20),
+        .ODIV_LOGIC  (20),
+        .ODIV_MEM    (10),
+        .PE90_COARSE (2),
+        .PE90_FINE   (4),
+        .FCLKIN      ("54")
+    ) i_hr_pll (
+        .lock       (hr_pll1_lock_w),
+        .clk        (clk_logic_pll_w),
+        .clk_mem    (clk_mem_w),
+        .clk_mem_90 (clk_mem_90_w),
+        .clkin      (clk54_board_w)
+    );
+    assign hr_pll_lock_w = board_pll_lock_w & hr_pll1_lock_w;
+`else
     hr_clk_pll_138b #(
         .IDIV        (2),
         .MDIV        (16),
@@ -277,6 +310,7 @@ module top #(
         .clkin      (dp_refclk_w),
         .init_clk   (clk)                 // 50 MHz crystal: PLL_INIT calibration
     );
+`endif
 `ifdef A2MEGA_NO_DDR3
     assign clk_lock_w = hr_pll_lock_w;
     assign pll_lock_w = hr_pll_lock_w;    // "memory PLL lock" telemetry
@@ -1063,8 +1097,26 @@ module top #(
     // VDP_HMAX=856 ensures y_tick fires near end of each scanline.
     localparam VDP_HMAX = 10'd856;
 
+    // The Apple plane is positioned by pixel COUNT and the VDP plane by
+    // TIME, so on a line where the Apple generator starts late (its first
+    // video word queued in the memory arbiter) the VDP picture landed that
+    // many pixels to the left: a ripple on the a2p25 II core (2026-12-11,
+    // fixed and hardware-verified there; same logic). The raster waits for
+    // the generator at the position it has when the first active Apple
+    // pixel is due (x 14, phase 1) until apple_ps.active is up. A line that
+    // starts on time never waits and is cycle-identical to the free-running
+    // counter. vdp_t keeps the time: it forces the end of the line (the
+    // F18A's line tick is x reaching VDP_HMAX) and bounds the wait.
+    localparam VDP_WAIT_X    = 10'd14;
+    localparam VDP_WAIT_MAX  = 10'd46;   // give up 32 ticks after the on-time start
     reg [9:0] vdp_cx;   // 0–856 (VDP_HMAX)
     reg [1:0] vdp_div;  // 2-bit divider: vdp_cx advances when vdp_div wraps
+    reg [9:0] vdp_t;
+    reg [1:0] vdp_tdiv;
+    reg       vdp_started;
+    wire vdp_wait_w = (vdp_cx == VDP_WAIT_X) && (vdp_div == 2'd1)
+                      && !vdp_started && !apple_ps.active
+                      && (scanline_w < 9'd192) && (vdp_t < VDP_WAIT_MAX);
 
     reg hsync_prev_r;
     always @(posedge a2bus_if.clk_logic) begin
@@ -1075,13 +1127,20 @@ module top #(
     always @(posedge a2bus_if.clk_logic) begin
         if (hsync_w) begin
             // Reset horizontal counter on hsync (same cycle as scan_timer scanline change)
-            vdp_cx <= 10'd0;
-            vdp_div <= 2'd0;
+            vdp_cx      <= 10'd0;
+            vdp_div     <= 2'd0;
+            vdp_t       <= 10'd0;
+            vdp_tdiv    <= 2'd0;
+            vdp_started <= 1'b0;
         end else begin
-            vdp_div <= vdp_div + 2'd1;
-            if (vdp_div == 2'd3 && vdp_cx < VDP_HMAX) begin
-                vdp_cx <= vdp_cx + 10'd1;
+            vdp_tdiv <= vdp_tdiv + 2'd1;
+            if (vdp_tdiv == 2'd3 && vdp_t < VDP_HMAX) vdp_t <= vdp_t + 10'd1;
+            if (apple_ps.active) vdp_started <= 1'b1;
+            if (!vdp_wait_w) begin
+                vdp_div <= vdp_div + 2'd1;
+                if (vdp_div == 2'd3 && vdp_cx < VDP_HMAX) vdp_cx <= vdp_cx + 10'd1;
             end
+            if (vdp_tdiv == 2'd3 && vdp_t == VDP_HMAX - 10'd1) vdp_cx <= VDP_HMAX;
         end
     end
 
@@ -1243,7 +1302,7 @@ module top #(
     // pulses ack and the card streams it to the 6502 through its sector
     // buffer.
 
-    drive_volume_if hdd_volumes[2]();
+    drive_volume_if hdd_volumes[4]();   // four units: SmartPort units 3 and 4 too
 
     mem_port_if #(
         .PORT_ADDR_WIDTH(21),
@@ -1256,9 +1315,13 @@ module top #(
     wire hdd_rd;
 
     wire storage_settled_w;     // from the connector: MCU mount pass over (or no MCU)
+    wire hdd_smartport_en_w;    // from the connector: advertise SmartPort at $Cn07
     HDD #(
         .ENABLE(HDD_ENABLE),
-        .ID(HDD_ID)
+        .ID(HDD_ID),
+        .SMARTPORT(1'b1),       // volumes past 32 MB (hdd_sp_rom.hex, $C800 ROM)
+        .UNITS(4),
+        .ACK_TIMEOUT_BITS(31)   // 40 s: a slow USB stick pauses the Apple instead of failing
     ) hdd (
         .a2bus_if(a2bus_if),
         .slot_if(slot_if),
@@ -1266,7 +1329,8 @@ module top #(
         .rd_en_o(hdd_rd),
         .ram_hdd_if(hdd_ram_if),
         .volumes(hdd_volumes),
-        .storage_settled_i(storage_settled_w)
+        .storage_settled_i(storage_settled_w),
+        .smartport_en_i(hdd_smartport_en_w)
     );
 
     // Uthernet II (W5100) Ethernet card. The ESP32 services the MACRAW
@@ -1340,6 +1404,75 @@ module top #(
     // quiet beside the DOC), sum clamped.
     core_audio_mix i_audio_mix_l (.sg_i(sg_audio_l), .ssp_i(ssp_audio_w), .mb_i(mb_audio_l), .mb_gain_i(aud_ctl_w[3:2]), .spk_i(speaker_audio_w), .out_o(core_audio_l_w));
     core_audio_mix i_audio_mix_r (.sg_i(sg_audio_r), .ssp_i(ssp_audio_w), .mb_i(mb_audio_r), .mb_gain_i(aud_ctl_w[3:2]), .spk_i(speaker_audio_w), .out_o(core_audio_r_w));
+
+    // -----------------------------------------------------------------
+    // Audio output filter (clk_logic domain), as on the a2p25: audio_out
+    // (3-tap IIR low-pass + DC blocker at the sample rate) between the mix
+    // and the CDC, so the band-limiting sees the full-rate sources. See the
+    // a2p25 top and docs/audio.md for the rates: 5,594,066 at 54 MHz gives
+    // the Tang Nano tops' filter ce rate, so the same coefficients give the
+    // same cutoff; the 48 kHz strobe is 54 MHz / 1125 exactly (the spine
+    // cores run clk_logic at an integer 54 MHz). hdl/support/iir_filter_gw5a.v
+    // with the board's IIR_CX_FIXED; the .sdc gives the filter's internal
+    // paths three cycles. Built only when ENABLE_FILTER is set (the 60K
+    // spine core, a2mega_60b_defines.v); otherwise the mix feeds the CDC
+    // directly, as before.
+    wire [15:0] flt_audio_l_w;
+    wire [15:0] flt_audio_r_w;
+    generate if (ENABLE_FILTER != 0) begin : g_audio_flt
+        localparam AUDIO_FLT_RATE = 48000;
+        localparam [31:0] aflt_rate = 5_594_066;
+`ifdef IIR_CX_FIXED
+        localparam [39:0] acx  = `IIR_CX_FIXED;
+`else
+        localparam [39:0] acx  = 40'd4258969;
+`endif
+        localparam  [7:0] acx0 = 3;
+        localparam  [7:0] acx1 = 3;
+        localparam  [7:0] acx2 = 1;
+        localparam [23:0] acy0 = -24'd6216759;
+        localparam [23:0] acy1 =  24'd6143386;
+        localparam [23:0] acy2 = -24'd2023767;
+        localparam int AUD_STROBE_DIV = CLOCK_SPEED_HZ / AUDIO_FLT_RATE;   // 1125
+
+        reg [$clog2(AUD_STROBE_DIV)-1:0] aud_strobe_cnt_r = '0;
+        reg clk_audio_logic_r = 1'b0;
+        always_ff @(posedge clk_logic_w) begin
+            clk_audio_logic_r <= 1'b0;
+            if (aud_strobe_cnt_r == AUD_STROBE_DIV - 1) begin
+                aud_strobe_cnt_r  <= '0;
+                clk_audio_logic_r <= 1'b1;
+            end else begin
+                aud_strobe_cnt_r <= aud_strobe_cnt_r + 1'b1;
+            end
+        end
+
+        audio_out #(
+            .CLK_RATE   (CLOCK_SPEED_HZ),
+            .AUDIO_RATE (AUDIO_FLT_RATE),
+            .ENABLE     (1)
+        ) i_audio_out (
+            .reset     (~device_reset_n_w),
+            .clk       (clk_logic_w),
+            .flt_rate  (aflt_rate),
+            .cx        (acx),
+            .cx0       (acx0),
+            .cx1       (acx1),
+            .cx2       (acx2),
+            .cy0       (acy0),
+            .cy1       (acy1),
+            .cy2       (acy2),
+            .is_signed (1'b1),
+            .core_l    (core_audio_l_w),
+            .core_r    (core_audio_r_w),
+            .audio_clk (clk_audio_logic_r),
+            .audio_l   (flt_audio_l_w),
+            .audio_r   (flt_audio_r_w)
+        );
+    end else begin : g_no_audio_flt
+        assign flt_audio_l_w = core_audio_l_w;
+        assign flt_audio_r_w = core_audio_r_w;
+    end endgenerate
 
     // =========================================================================
     // DDR3 + Framebuffer + HDMI Output (480p)
@@ -1882,8 +2015,8 @@ module top #(
     reg  [15:0] audio_sample_word [1:0];
     audio_sample_cdc #(.W(16), .JUMP_THRESH(2048)) i_audio_cdc (
         .clk_src    (clk_logic_w),
-        .l_src      (core_audio_l_w),
-        .r_src      (core_audio_r_w),
+        .l_src      (flt_audio_l_w),
+        .r_src      (flt_audio_r_w),
         .clk_dst    (clk_pixel_w),
         .strobe_dst (clk_audio),
         .sel_safe   (aud_ctl_w[0]),
@@ -1927,16 +2060,22 @@ module top #(
     // in-fabric AUX engine; carrier provides bias + AC coupling.
     wire dp_auxch_in_w, dp_auxch_out_w, dp_auxch_tri_w;
 
-    // 100 MHz management/AUX-bit-timing clock
-    wire clk100_w;
-    gowin_mgmt_pll i_mgmt_pll (.lock(), .clkout(clk100_w), .clkin(clk));
+    // DisplayPort management / AUX-bit-timing clock: the 50 MHz board
+    // oscillator itself (2026-12-10, after the a2p25). AUX is 1 Mbit/s, so
+    // 50 MHz is still 25 samples per half bit, and the ladder gets a 20 ns
+    // period in place of the 10 ns it sat on the knife edge with. Every
+    // absolute time in the domain scales by DP_MGMT_DIV_LOG2 (aux_channel,
+    // aux_interface, hotplug, watchdog, pad park timer, the bank's boot
+    // timers); gowin_mgmt_pll is no longer instantiated in this top.
+    localparam DP_MGMT_DIV_LOG2 = 1;
+    wire clk100_w = clk;
 
     // CLOSED-LOOP AUX (08-30 port from dp_test): the campaign-proven
     // TLVDS pad cell (see dp_aux_pad.sv for the round 6-10 history).
     // CST changed in lockstep: dp_aux_p = LVDS25 pair G15,G16 with
     // PULL_MODE=DOWN; the old two-pin LVCMOS33 pseudo-diff entries and
     // the "AUX receive electrically dead" era are over.
-    dp_aux_pad #(.AUX_TLVDS(1)) i_aux_pad (
+    dp_aux_pad #(.AUX_TLVDS(1), .MGMT_DIV_LOG2(DP_MGMT_DIV_LOG2)) i_aux_pad (
         .clk100    (clk100_w),
         .dp_aux_p  (dp_aux_p),
         .dp_aux_n  (dp_aux_n),
@@ -2001,6 +2140,7 @@ module top #(
         // so the echo path stays off = byte-identical legacy.
         .ECHO_SINK_ADJUST (0),
         // M5 runtime AFE: per-die verified bases from the die pkg
+        .MGMT_DIV_LOG2    (DP_MGMT_DIV_LOG2),
         .ENABLE_AFE_ADJUST(dp_test_die_pkg::ENABLE_AFE_ADJUST),
         .AFE_LANE_BASE0   (dp_test_die_pkg::AFE_LANE_BASE0),
         .AFE_LANE_BASE1   (dp_test_die_pkg::AFE_LANE_BASE1),
@@ -2345,7 +2485,8 @@ module top #(
         end
         // CONTROL CHANNEL: identical meter on the crystal-PLL-locked
         // 100.000 MHz management clock. If the instrument+readout path
-        // is sound it must read 05F5E1xx here; any other value convicts
+        // is sound it must read 02FAF0xx here (50 MHz since 2026-12-10; it
+        // was 05F5E1xx at 100 MHz); any other value convicts
         // the meter, not the measured clock.
         reg [27:0] c1h_cnt_r = '0, c1h_last_r = '0, c1h_delta_r = '0;
         reg [2:0]  c1h_tgl_sync_r = '0;
@@ -2530,6 +2671,9 @@ module top #(
         .IDLE_TO_CYC(5_400_000),  // ~100ms at 54MHz
         .CLOCK_SPEED_HZ(CLOCK_SPEED_HZ),
         .EVT_LOG(`A2_INSTR_EVENT_LOG),  // a2mega_profile.vh (1 under GS_SOCKET)
+        .HDD_WIDE(1),             // 24-bit HDD block numbers for the SmartPort card
+        .HDD_UNITS(4),
+        .HDD_ACK_TAG(1),          // a late acknowledge cannot complete another request
 `ifdef A2MEGA_OSD_VIDEO_BANK
         .OSD_RD_PIPE(0)
 `else
@@ -2565,8 +2709,13 @@ module top #(
         .a2_alive_i(~sleep_w & bus_pwr_w),
         .bus_pwr_i(bus_pwr_w),
         .bus_pwr_raw_i(bus_pwr_raw_w),
+`ifdef GS_SOCKET
         .gs_res_n_i(gs_res_n),
+`else
+        .gs_res_n_i(1'b1),      // no CPU-socket pads in this build (was an undriven implicit net)
+`endif
         .storage_settled_o(storage_settled_w),
+        .hdd_smartport_en_o(hdd_smartport_en_w),
 
         .pad_typ_i(hid_typ_sync1),
         .pad_connerr_i(hid_connerr_sync1),

@@ -578,7 +578,7 @@ module tb_osd_text_bank;
 
     task automatic wait_shadow_idle();
         int guard = 0;
-        while ((!u_mem.sw_empty_w || hr_pending[2]) && guard < 100_000) begin @(posedge clk); guard++; end
+        while ((!u_mem.sw_idle_w || hr_pending[2]) && guard < 100_000) begin @(posedge clk); guard++; end
         repeat (40) @(posedge clk);
     endtask
 

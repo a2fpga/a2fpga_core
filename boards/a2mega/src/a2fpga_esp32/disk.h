@@ -74,6 +74,15 @@ typedef struct {
 /* Snapshot mount state for floppy drive v (0/1) or HDD unit u (0/1). */
 void disk_get_floppy_info(int v, disk_info_t *out);
 void disk_get_hdd_info(int u, disk_info_t *out);
+/* HDD units on this core's card: 2, or 4 (a2mega SmartPort card). */
+int  disk_hdd_units(void);
+/* One line of state for HDD unit u (0..3): image, size, block reads and
+ * writes served since boot, last block asked for. Console `hdd`. */
+int  disk_hdd_stats_line(int u, char *out, int cap);
+/* Request trace: seq, ms, unit, R/W, block, Adler-32 of the data. */
+uint32_t disk_hdd_trace_count(void);
+uint32_t disk_hdd_late_count(void);   /* requests the card gave up on before they were served */
+bool disk_hdd_trace_line(uint32_t i, char *out, int cap);
 
 /* Storage backend query, kept for menu compatibility with the BL616 build.
  * The a2mega serves images from the SD card only, so this is always false. */
