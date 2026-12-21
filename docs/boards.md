@@ -4,9 +4,9 @@
 > committed `impl/*_resources.json` snapshots of the 2026-10-23/25 builds; a2p25 rows from
 > the 2026-11-15 build (Mockingboard + Uthernet II in). The a2n9 and a2n20v1 rows are from
 > their project files only (no recent build). a2p25 rows updated 2026-12-20 (two variants,
-> board revision displayport2 running on hardware). a2mega matrix row updated 2026-12-20
-> (board revision 1.0a5, PSRAM memory spine, release candidate); the rest of this page still
-> describes the a2mega's DDR3 builds in places.
+> board revision displayport2 running on hardware). a2mega rows updated 2026-12-20
+> from the committed 2026-12-13 builds (board revision 1.0a5, PSRAM memory spine, release
+> candidate).
 
 The A2FPGA core targets several boards that differ by FPGA, framebuffer memory, display
 output, coprocessor and maturity. **Pick the right board before doing anything**: the build
@@ -25,7 +25,7 @@ Deprecated boards and builds live under [`boards/deprecated/`](../boards/depreca
 | [`a2n20v2`](../boards/a2n20v2/README.md) | Tang Nano 20K, GW2AR-LV18QN88C8/I7 | none used | none (display-locked) | HDMI 720x480 | no | none | `a2n20v2.gprj` | **Stable production** (recommended; IIgs supported) |
 | [`a2n20v2-GS`](../boards/deprecated/a2n20v2-GS/README.md) (`boards/deprecated/`) | Tang Nano 20K, GW2AR-LV18QN88C8/I7 | SDRAM | SDRAM | HDMI 720x480 | SDRAM | none | `a2n20v2_gs.gprj` | **Deprecated build**: superseded by a2n20v2-Enhanced, which has the GS-specific build features |
 | [`a2n20v2-Enhanced`](../boards/a2n20v2-Enhanced/README.md) | Tang Nano 20K, GW2AR-LV18QN88C8/I7 | SDRAM | none / SDRAM (see variants) | HDMI 720x480 | SDRAM | BL616 (4-wire SPI) | `a2n20v2_enhanced.gprj`, `_dualrate.gprj`, `_fb.gprj` | Beta: USB host (gamepad, storage, Ethernet), disk-image serving, menu, self-update of MCU and FPGA from a USB stick |
-| [`a2mega`](../boards/a2mega/README.md) | Tang Mega SOM, **two dies**: GW5AT-LV60PG484AC1/I0 (60K) or GW5AST-LV138PG484AC1/I0 (138K) | PSRAM on the carrier (board rev 1.0a5); DDR3 on the SOM, used only by the 138K build's accelerator | PSRAM, 1080p | USB-C DisplayPort Alt Mode, 1080p, 2-lane HBR (board rev 1.0a5) | external memory (pipelined DOC) | ESP32-S3 (8-bit OSPI) | `a2mega.gprj` (60K), `a2mega_138B.gprj` (138K) | Release candidate, unreleased: board revision 1.0a5 in testing on both SOMs (Enhanced feature set on the ESP32; 65C816 in-socket accelerator on the 138K); see the board README |
+| [`a2mega`](../boards/a2mega/README.md) | Tang Mega SOM, **two dies**: GW5AT-LV60PG484AC1/I0 (60K) or GW5AST-LV138PG484AC1/I0 (138K) | PSRAM on the carrier (board rev 1.0a5); DDR3 on the SOM, used only by the 138K build's accelerator | PSRAM, 1080p | USB-C DisplayPort Alt Mode, 1080p, 2-lane HBR (board rev 1.0a5) | PSRAM (pipelined DOC) | ESP32-S3 (8-bit OSPI) | `a2mega.gprj` (60K), `a2mega_138B.gprj` (138K) | Release candidate, unreleased: board revision 1.0a5 in testing on both SOMs (Enhanced feature set on the ESP32; 65C816 in-socket accelerator on the 138K); see the board README |
 | [`a2p25`](../boards/a2p25/README.md) | Tang Primer 25K, GW5A-LV25MG121NC1/I0 | HyperRAM 64 Mbit | HyperRAM, 1080p | USB-C DisplayPort Alt Mode, 1080p, 4-lane RBR through the hardened MIPI D-PHY (board rev displayport2) | HyperRAM (pipelined DOC) | ESP32-S3 (8-bit OSPI, shared a2mega firmware) | `a2p25.gprj` (IIgs variant), `a2p25_ii.gprj` (Apple II / II+ / //e variant: no Ensoniq or SHR; SuperSprite and Videx instead) | Release candidate, unreleased: board revision displayport2 runs on hardware (first verified 2026-12-08; both variants run 2026-12-11). The committed bitstreams are a 2026-12-20 rebuild not yet run on hardware; see the board README |
 | [`a2n9`](../boards/deprecated/a2n9/README.md) (`boards/deprecated/`) | Tang Nano 9K, GW1NR-LV9QN88PC6/I5 | none used | none | HDMI 720x480 | no | none | `a2n9.gprj` | **Deprecated board**: development board never released beyond a limited set of testers; no IIgs, no SuperSprite |
 | [`a2n20v1`](../boards/deprecated/a2n20v1/README.md) (`boards/deprecated/`) | Tang Nano 20K, GW2AR-LV18QN88C8/I7 | none used | none | HDMI 720x480 | no | none | `a2n20v1.gprj` | **Deprecated board**: development board never released beyond a limited set of testers; superseded by a2n20v2 |
@@ -49,7 +49,7 @@ Mockingboard 4, Disk II 5, ProDOS HDD 6, SuperSprite 7.
 | a2n9 | | ✓ | ✓ | | | |
 | a2n20v2-GS | ✓ | ✓ | ✓ | | | |
 | a2n20v2-Enhanced | ✓ | ✓ | ✓ | ✓ | ✓ (BL616 USB-Ethernet bridge) | ✓ |
-| a2mega 60K | | | | ✓ | ✓ (ESP32 WiFi or USB-Ethernet bridge) | ✓ |
+| a2mega 60K | ✓ | ✓ | off | ✓ | ✓ (ESP32 WiFi or USB-Ethernet bridge) | ✓ |
 | a2mega 138K | ✓ | ✓ | ✓ | ✓ | ✓ (ESP32 WiFi or USB-Ethernet bridge) | ✓ |
 | a2p25 (IIgs variant) | off (does not fit beside Ensoniq and SHR) | ✓ | off (no logic to spare) | ✓ | ✓ (ESP32 WiFi or USB-Ethernet bridge) | ✓ |
 | a2p25_ii (Apple II / II+ / //e variant) | ✓ | ✓ | off (no logic to spare) | ✓ | ✓ (ESP32 WiFi or USB-Ethernet bridge) | ✓ |
@@ -72,13 +72,14 @@ defines. The resource numbers are the committed snapshots.
 | a2n20v2_gs | 77% | 19/46 | |
 | a2n20v2_enhanced (classic) | 86% | 46/46 | BSRAM: nothing to give; build with `RESOURCE_FAIL=bsram` |
 | a2n20v2_enhanced_dualrate / _fb | 86% / 88% | 31 / 35 of 46 | |
-| a2mega (60K) | 67% | 107/118 | BSRAM |
-| a2mega_138B | 38% | 134/340 | clk100 timing at the +0.5 ns policy line (see `boards/a2mega/docs/timing_round2.md`) |
+| a2mega (60K) | 69% | 73/118 | |
+| a2mega_138B | 45% | 248/340 | timing: every build is held to the +0.5 ns policy (see the board README) |
 | a2p25 / a2p25_ii | 98% / 99% | 54 / 54 of 56 | logic and BSRAM (2026-12-20 builds); adding a feature to either means taking another out |
 
 ## Notable per-board differences
 
-- **Framebuffer memory differs by board.** DDR3 on the a2mega (no ghosting), HyperRAM on the
+- **Framebuffer memory differs by board.** PSRAM on the a2mega (board rev 1.0a5; the same `hdl/hyperram/` controller as the a2p25, and
+  the SOM's DDR3 serves only the 138K accelerator), HyperRAM on the
   a2p25 (controller `hdl/hyperram/`, 108 MHz, no CDC), SDRAM on the Tang Nano 20K boards
   (108 MHz behind `mem_port_cdc` on the GS and the dual-rate Enhanced builds). The controllers
   and their quirks are in [memory-system.md](memory-system.md) and [gotchas.md](gotchas.md).
@@ -118,8 +119,8 @@ GW5A boards (a2mega, a2p25) have three rules that `tools/flash.sh` applies and
 explains: every project is built with `bit_security 0` (the SecurityBit default races the JTAG
 flash path); the flash phase needs a **500 kHz** JTAG clock through the ESP32 bridge, not the
 10 MHz default; and when the board is in an indeterminate state, bulk-erase at 500 kHz first,
-then flash. Power-cycle between flashes on the DDR3 board; reprogramming without one can fail
-DDR3 init and show a black screen that looks like a logic bug.
+then flash. Power-cycle between flashes of a build that uses the DDR3 (the a2mega 138K); reprogramming
+without one can fail DDR3 init.
 
 ## Per-board documentation {#per-board-documentation}
 

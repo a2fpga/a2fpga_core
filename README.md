@@ -168,8 +168,8 @@ in [hdl/displayport/](hdl/displayport/).
   `a2mega_138B.gprj`). The release candidate is board revision **1.0a5**, which adds a PSRAM
   that holds the framebuffer, the Apple memory shadow and the Ensoniq wavetable. Both builds
   carry Apple II / //e / IIgs video including Super Hi-Res, Ensoniq DOC sound, Disk II, a
-  ProDOS / SmartPort hard disk and Uthernet II; the 138K build adds SuperSprite, Mockingboard
-  and the Super Serial Card, and can optionally take over the IIgs CPU socket as a 65C816
+  ProDOS / SmartPort hard disk, Uthernet II, SuperSprite and Mockingboard; the 138K build adds
+  the Super Serial Card and can optionally take over the IIgs CPU socket as a 65C816
   accelerator.
 
 - **[A2P25](boards/a2p25/)** — built around the Tang Primer 25K (GW5A-25) with a 64 Mbit
