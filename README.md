@@ -22,13 +22,35 @@ has been tested with Apple II, II+, //e, and IIgs models.
 
 Basic functionality provided:
 
-- 720x480 HDMI output supporting all Apple II, //e, & IIgs display modes
+- Digital video output supporting all Apple II, //e, & IIgs display modes: 720x480 HDMI on the
+  Tang Nano 20K cards, 1080p USB-C DisplayPort on the A2Mega and A2P25
 
 - Mockingboard sound compatibility
 
 - Synetix SuperSprite and Ciarcia EZ-Color TMS9918a compatibility
 
 - Super Serial Card compatibility communications over USB for ADTPro
+
+- On the cards with a coprocessor (A2N20v2-Enhanced, A2Mega, A2P25): Disk II and ProDOS hard
+  disk emulation from disk images, Uthernet II networking, IIgs Ensoniq sound, and an
+  on-screen menu
+
+Which of these a given card carries depends on the size of its FPGA; see
+[Current boards](#current-boards) and the [board matrix](docs/boards.md).
+
+## Current boards
+
+| Board | FPGA module | Display | Coprocessor | Status |
+|---|---|---|---|---|
+| [A2N20v2](boards/a2n20v2/) | Tang Nano 20K | HDMI 720x480 | none | **Released**, recommended for most users; available from [ReActiveMicro](https://www.reactivemicro.com/product/a2fpga-multicard/) |
+| [A2N20v2-Enhanced](boards/a2n20v2-Enhanced/) | Tang Nano 20K (same card as the A2N20v2) | HDMI 720x480 | the Tang Nano's BL616 MCU | **Beta** build for the A2N20v2 card |
+| [A2Mega](boards/a2mega/) | Tang Mega 60K or 138K SOM | USB-C DisplayPort 1080p | ESP32-S3 | **Release candidate testing** (board revision 1.0a5); not yet released |
+| [A2P25](boards/a2p25/) | Tang Primer 25K | USB-C DisplayPort 1080p | ESP32-S3 | **Release candidate testing** (board revision displayport2); not yet released |
+
+The A2Mega and A2P25 are described under
+[A2Mega and A2P25](#a2mega-and-a2p25-release-candidate-testing) below. Earlier development
+boards (A2N9, A2N20v1) and the A2N20v2-GS build are kept under
+[boards/deprecated/](boards/deprecated/README.md).
 
 There are several models of A2FPGA cards that are designed to use different types
 of FPGAs from different manufacturers such as Gowin or Xilinx. For ease of design
@@ -49,13 +71,19 @@ on Tindie and eBay.
 
 ## Getting Started
 
-#### GS Users Please Note: The a2n20v2-Enhanced source tree is experimental and is NOT an official release at this time. This build does provide Ensoniq audio output, however we are still working on development and testing prior to inclusion in a future Release Build. ####
-  
+> **IIgs users please note:** the released A2N20v2 build displays all IIgs video modes but does
+> not provide Ensoniq sound. Ensoniq audio is in the
+> [A2N20v2-Enhanced](boards/a2n20v2-Enhanced/) build, which is a beta and not an official
+> release, and on the A2Mega and A2P25, which are in release candidate testing.
+
+These instructions are for the released A2N20v2 card. The A2N20v2-Enhanced, A2Mega and A2P25
+each have their own flashing procedure in their board README.
+
 You will need the following:
 
 - A2FPGA Apple II Fpga Co-Processor Card, A2N20 versions 2 recommended.
     - The A2N20 card uses the [SiPeed Tang Nano 20K FPGA Developer Board](https://wiki.sipeed.com/hardware/en/tang/tang-nano-20k/nano-20k.html)
-    - Cards purchased from [ReActiveMicro](https://www.reactivemicro.com/product/a2fpga-multicard/) will come fully programmed with the Tang Nano FPGA module installed and should be ready for use unless the FPGA bitsream needs to be updated.
+    - Cards purchased from [ReActiveMicro](https://www.reactivemicro.com/product/a2fpga-multicard/) will come fully programmed with the Tang Nano FPGA module installed and should be ready for use unless the FPGA bitstream needs to be updated.
 
 - To update the bitstream on the A2FPGA, the most convenient way for Mac and Linux users is to use [OpenFPGALoader](https://github.com/trabucayre/openFPGALoader)
     - Mac users with [Homebrew](https://brew.sh/) can just type `brew install openfpgaloader` in the Terminal to install it
@@ -63,7 +91,7 @@ You will need the following:
     - For the updating A2N20v2 using OpenFPGALoader, do the following:
         - Download the [a2n20v2.fs](boards/a2n20v2/impl/pnr/a2n20v2.fs) bitstream file by right-clicking on the link and choosing *Save Link As...*
         - Open the Mac Terminal or Linux shell and `cd` into the directory where you've saved the `a2n20v2.fs` file
-        - Make sure you've connected the Tang Nano 20K module via USC-C to your Mac or Linux computer
+        - Make sure you've connected the Tang Nano 20K module via USB-C to your Mac or Linux computer
         - Run `openfpgaloader -b tangnano20k -f a2n20v2.fs`
 
 - For updating the bitstream with the Gowin Programmer, or for rebuilding or developing the A2FPGA project, you will need the Gowin EDA IDE, which is available for **Windows, Linux, and macOS**. Download links and the recommended/known-good version are tracked in [tools/README.md](tools/README.md#getting-the-software) (the single source of truth for toolchain setup; Sipeed also mirrors the [Windows and Linux](https://dl.sipeed.com/shareURL/TANG/gowin_ide) builds). The Gowin Programmer used below ships in the EDA package on all three platforms. macOS users who want to build from the command line also need a one-time CLI patch — see [docs/setup-gowin-cli.md](docs/setup-gowin-cli.md).
@@ -81,7 +109,8 @@ the default configuration assumes that slots 4 and 7 are empty as it uses
 the memory addresses for these to support Mockingboard and
 SuperSprite software.  If you are using a build that provides Super Serial Card support, you'll need Slot 2 empty as well.  If you already have cards in those slots and plan to
 continue using them, you'll need to build a version of the Multicard core with
-those cards disabled in top.sv.
+those cards disabled (the slot table is `hdl/slots/slots.hex`; the cards are instantiated in
+the board's `top.sv`).
 
 ### Using the A2N20 Version 2
 (Current version, recommended for most users)
@@ -115,7 +144,7 @@ For ROM 00/01 IIgs models (such as the Woz edition), the A2N20v2 must be placed 
 One variant of the A2N20v2 is under active development — it may be what you're looking for if
 you want the newer features, with the usual work-in-progress caveats:
 
-- **[A2N20v2-Enhanced](boards/a2n20v2-Enhanced/)** — adds an external BL616 MCU coprocessor
+- **[A2N20v2-Enhanced](boards/a2n20v2-Enhanced/)** — uses the Tang Nano 20K's on-board BL616 MCU as a coprocessor
   (USB host, disk images from a USB stick, on-screen menu, networking, self-update) and the
   GS-specific build features: Ensoniq DOC audio with its wavetable in SDRAM and, in its
   framebuffer build, a framebuffer so games that use beam-racing techniques display correctly.
@@ -124,20 +153,45 @@ It is a beta, not an official release; see its README for current status. The ea
 A2N20v2-GS build and the A2N9 / A2N20v1 development boards are kept under
 [boards/deprecated/](boards/deprecated/README.md).
 
-## Other boards
+## A2Mega and A2P25 (release candidate testing)
 
-Other boards live in the [boards/](boards/) directory — earlier hardware (A2N9, A2N20v1) and
-newer boards in development: the A2Mega (Tang Mega 60K or 138K SOM, DDR3 framebuffer, USB-C
-DisplayPort output, ESP32-S3 coprocessor) and the A2P25 (Tang Primer 25K, HyperRAM framebuffer,
-USB-C DisplayPort output, ESP32-S3 coprocessor). See
-**[docs/boards.md](docs/boards.md)** for the full board matrix (chip, memory, status) and links
-to each board's documentation.
+Two newer cards are in release candidate testing. Both replace HDMI with a 1080p USB-C
+DisplayPort (Alt Mode) output, add external memory for a framebuffer, and carry an ESP32-S3
+coprocessor that provides the on-screen menu, disk image serving, networking, WiFi (telnet
+and FTP), and flashing of the FPGA. Both detect a IIgs on the bus by themselves; there is no
+DIP switch. They share one ESP32 firmware tree
+([boards/a2mega/src/a2fpga_esp32/](boards/a2mega/src/a2fpga_esp32/)) and the DisplayPort core
+in [hdl/displayport/](hdl/displayport/).
 
-## HDMI Apple II Graphics
+- **[A2Mega](boards/a2mega/)** — a carrier for the Sipeed Tang Mega SOM, with either the 60K
+  (GW5AT-60) or the 138K (GW5AST-138) module; each has its own project (`a2mega.gprj`,
+  `a2mega_138B.gprj`). The release candidate is board revision **1.0a5**, which adds a PSRAM
+  that holds the framebuffer, the Apple memory shadow and the Ensoniq wavetable. Both builds
+  carry Apple II / //e / IIgs video including Super Hi-Res, Ensoniq DOC sound, Disk II, a
+  ProDOS / SmartPort hard disk and Uthernet II; the 138K build adds SuperSprite, Mockingboard
+  and the Super Serial Card, and can optionally take over the IIgs CPU socket as a 65C816
+  accelerator.
 
-The Multicard core provides an 720x480 HDMI output of the Apple II, //e, and IIgs
+- **[A2P25](boards/a2p25/)** — built around the Tang Primer 25K (GW5A-25) with a 64 Mbit
+  HyperRAM. The release candidate is board revision **displayport2**. The FPGA is too small
+  to hold everything at once, so there are two builds from one source: `a2p25.gprj` for the
+  IIgs (Super Hi-Res, Ensoniq DOC sound, Mockingboard) and `a2p25_ii.gprj` for the Apple II,
+  II+ and //e (SuperSprite, Videx 80-column, Mockingboard). Both carry Disk II, a ProDOS hard
+  disk and Uthernet II.
+
+These boards are **not yet released**: the hardware is in the hands of testers, the committed
+bitstreams are test builds, and details may still change before release. Only the release
+candidate board revisions are supported by the files in this repository. Each board's README
+has its current status, build and flashing instructions; **[docs/boards.md](docs/boards.md)**
+has the full board matrix (chip, memory, cards, status).
+
+## Apple II Graphics over HDMI and DisplayPort
+
+The Multicard core provides a digital video output of the Apple II, //e, and IIgs
 display.  It supports 40 and 80 column text as well as lo-res, hi-res, double-hires, double-lores, and
-super-hires graphics modes (IIgs modes currently only available on A2N20v2 cards).
+super-hires graphics modes.  The Tang Nano 20K cards output 720x480 over HDMI, described
+below; the A2Mega and A2P25 output 1080p over USB-C DisplayPort from a framebuffer (see
+[docs/video-pipeline.md](docs/video-pipeline.md)).
 
 The Multicard code has a custom graphics pipeline that attempts to provide
 accurate Apple II artifacts, leveraging insights from many of the other
@@ -182,8 +236,8 @@ Ciarcia's EZ-Color card.  SuperSprite compatibility includes AY-3-8910 sound
 although TMS5220 voice support is not currently implemented.
 
 By default, the Multicard core emulates a SuperSprite card in slot 7 although the A2FPGA
-card can physically be in any slot.  The slot configuration can be changed
-in the top.sv file.
+card can physically be in any slot.  The slot configuration is set in
+`hdl/slots/slots.hex`, or from the on-screen menu on the cards that have one.
 
 ## Mockingboard
 
@@ -200,20 +254,21 @@ there is no FPGA core yet available for the [Votrax
 SC-01](https://en.wikipedia.org/wiki/Votrax) used on the Mockingboard.
 
 By default, the Multicard emulates a Mockingboard in slot 4 although the A2FPGA
-card can physically be in any slot.  Slot position is configurable in the
-top.sv file.
+card can physically be in any slot.  Slot position is set in `hdl/slots/slots.hex`, or
+from the on-screen menu on the cards that have one.
 
 ## Apple II and IIgs Sound
 
 Apple speaker sounds are generated by the core and played over the HDMI
-audio.  If used with the Mockingboard or Supersprite sound generation, the results are
+(or DisplayPort) audio.  If used with the Mockingboard or Supersprite sound generation, the results are
 mixed together.
 
-Apple II sound can be enabled or disabled on the A2N20 card using DIP switch 1.  
+Apple II sound can be enabled or disabled on the A2N20 card using DIP switch 2.
 
-Apple IIgs sound is currently experimentally provided through an implementation
-of the IIgs GLU chip and the Ensoniq 5503 DOC chip.  However, this is still in
-the experimental stage and disabled in the default builds.
+Apple IIgs sound is provided through an implementation of the IIgs sound GLU and
+the Ensoniq 5503 DOC chip, with the wavetable held in the card's external memory.
+It is in the A2N20v2-Enhanced, A2Mega and A2P25 (IIgs variant) builds; the released
+A2N20v2 build does not include it.
 
 ## Super Serial Card
 
@@ -223,12 +278,13 @@ and can bootstrap from it.
 
 By default, the Multicard emulates a Super Serial Card in slot 2 although the A2FPGA
 card can physically be in any slot.  Slot position is configurable in the
-software.
+software.  The Super Serial Card is not in every build: see the card table in
+[docs/boards.md](docs/boards.md#which-cards-each-board-carries).
 
 ## Code Organization
 
 Specific cards are provided as distinct projects under the [boards/](boards/) subdirectory.  Each
-board configuration has a specific subdirectory that includes it's project file as well as any
+board configuration has a specific subdirectory that includes its project file as well as any
 project-specific code or resources.  Synthesis and PnR output is also in these subdirectories.
 
 Common code is in the [hdl/](hdl/) subdirectory and includes all of the Verilog, SystemVerilog, and
