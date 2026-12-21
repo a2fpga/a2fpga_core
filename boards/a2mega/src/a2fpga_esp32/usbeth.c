@@ -52,6 +52,7 @@ typedef struct {
     ncm_ntb_params_t ntb;         /* NCM only */
     uint16_t ntb_seq;
     int64_t  attach_us;
+    char     cfgs[24];            /* usbeth_attach_alt: what the other configurations offer, e.g. "2:NCM 3:ECM" */
 } eth_dev_t;
 
 static eth_dev_t     s_e;
@@ -74,6 +75,13 @@ static volatile uint32_t s_ip;
 /* counters (CLI) */
 static volatile uint32_t s_rx_frames, s_tx_frames, s_rx_apple, s_tx_apple;
 static volatile uint32_t s_rx_drop_ring, s_tx_err, s_tx_inflight;
+/* Receive diagnostics (the `net` command): completed bulk IN transfers and
+ * their bytes, transfers the host ended with OVERFLOW (the device sent more
+ * than rx_size: nothing is delivered), NCM blocks that yielded no datagram,
+ * and the first bytes of the last such block. */
+static volatile uint32_t s_rx_xfers, s_rx_bytes, s_rx_ovf, s_rx_bad_ntb, s_rx_last_len;
+static uint8_t s_rx_bad_hdr[16];
+static volatile uint8_t s_rx_bad_hdr_len;
 #define TX_INFLIGHT_MAX 8
 
 /* ---- ingress SPSC ring (producer: client task, consumer: main loop) ---- */
@@ -285,11 +293,20 @@ static void in_done_cb(usb_transfer_t *t)
     if (!s_present || t != s_e.xin) return;
     if (t->status == USB_TRANSFER_STATUS_COMPLETED) {
         if (t->actual_num_bytes > 0) {
-            if (s_e.fn.ncm) ncm_ntb16_parse(t->data_buffer, (size_t)t->actual_num_bytes, ncm_dgram_cb, NULL);
-            else            deliver_frame(t->data_buffer, (uint16_t)t->actual_num_bytes);
+            s_rx_xfers++; s_rx_bytes += (uint32_t)t->actual_num_bytes; s_rx_last_len = (uint32_t)t->actual_num_bytes;
+            if (s_e.fn.ncm) {
+                if (ncm_ntb16_parse(t->data_buffer, (size_t)t->actual_num_bytes, ncm_dgram_cb, NULL) == 0) {
+                    uint8_t n = t->actual_num_bytes < (int)sizeof(s_rx_bad_hdr) ? (uint8_t)t->actual_num_bytes : (uint8_t)sizeof(s_rx_bad_hdr);
+                    memcpy(s_rx_bad_hdr, t->data_buffer, n); s_rx_bad_hdr_len = n;
+                    s_rx_bad_ntb++;
+                }
+            } else {
+                deliver_frame(t->data_buffer, (uint16_t)t->actual_num_bytes);
+            }
         }
-    } else if (t->status != USB_TRANSFER_STATUS_TIMED_OUT &&
-               t->status != USB_TRANSFER_STATUS_OVERFLOW) {
+    } else if (t->status == USB_TRANSFER_STATUS_OVERFLOW) {
+        s_rx_ovf++;
+    } else if (t->status != USB_TRANSFER_STATUS_TIMED_OUT) {
         ESP_LOGW(TAG, "bulk IN stopped: status %d", (int)t->status);
         return;                                   /* device gone / stalled: stop re-arming */
     }
@@ -421,6 +438,8 @@ static bool start_function(void)
         }
     }
     s_rx_head = s_rx_tail = 0;
+    s_rx_frames = s_tx_frames = s_rx_apple = s_tx_apple = s_rx_drop_ring = s_tx_err = 0;
+    s_rx_xfers = s_rx_bytes = s_rx_ovf = s_rx_bad_ntb = s_rx_last_len = 0; s_rx_bad_hdr_len = 0;
     s_link_up = false; s_link_known = false; s_netif_link = false;
     s_e.attach_us = esp_timer_get_time();
     s_present = true;
@@ -496,6 +515,18 @@ fail:
  * eight host channels (one per pipe, for the life of the device), and with
  * a hub (2) and a stick (3) the adapter gets EP0 + two bulk = 3; the link is
  * assumed up after USBETH_LINK_ASSUME_MS. */
+/* GET_DESCRIPTOR(CONFIGURATION cv) into buf: header first for wTotalLength. */
+static bool read_config(uint8_t cv, uint8_t *buf, size_t cap, size_t *total_out)
+{
+    size_t got = 0;
+    if (ctrl_xfer(0x80, 0x06, (uint16_t)(0x0200 | (cv - 1)), 0, 9, buf, &got) != ESP_OK || got < 9) return false;
+    size_t total = (size_t)(buf[2] | (buf[3] << 8));
+    if (total < 9 || total > cap) return false;
+    if (ctrl_xfer(0x80, 0x06, (uint16_t)(0x0200 | (cv - 1)), 0, (uint16_t)total, buf, &got) != ESP_OK || got < total) return false;
+    *total_out = total;
+    return true;
+}
+
 bool usbeth_attach_alt(void *client, void *dev, const uint8_t *active, size_t active_len,
                        uint8_t num_configs, uint16_t vid, uint16_t pid)
 {
@@ -508,24 +539,39 @@ bool usbeth_attach_alt(void *client, void *dev, const uint8_t *active, size_t ac
 
     static uint8_t cfgbuf[512];
     uint8_t saved[CDC_MIN_CONFIG_LEN], synth[CDC_MIN_CONFIG_LEN];
+    /* Survey the other configurations first and prefer ECM: the ASIX
+     * AX88179A/B put NCM on configuration 2 and ECM on configuration 3, and
+     * ECM is the path with hardware results (RTL8152B, RTL8153). NCM is used
+     * only when no configuration offers ECM. */
+    uint8_t pick = 0; bool pick_ncm = false;
+    char cfgs[sizeof(s_e.cfgs)]; size_t cl = 0; cfgs[0] = 0;
     for (uint8_t cv = 2; cv <= num_configs && cv <= 4; cv++) {
-        size_t got = 0;
-        if (ctrl_xfer(0x80, 0x06, (uint16_t)(0x0200 | (cv - 1)), 0, 9, cfgbuf, &got) != ESP_OK || got < 9) continue;
-        size_t total = (size_t)(cfgbuf[2] | (cfgbuf[3] << 8));
-        if (total < 9 || total > sizeof(cfgbuf)) continue;
-        if (ctrl_xfer(0x80, 0x06, (uint16_t)(0x0200 | (cv - 1)), 0, (uint16_t)total, cfgbuf, &got) != ESP_OK || got < total) continue;
+        size_t total = 0;
+        if (!read_config(cv, cfgbuf, sizeof(cfgbuf), &total)) continue;
         cdc_eth_fn_t fn;
         if (!cdc_find_eth_function(cfgbuf, total, &fn)) continue;
-        if (!cdc_build_min_config(&fn, cv, synth, sizeof(synth))) continue;
+        if (cl < sizeof(cfgs))
+            cl += (size_t)snprintf(cfgs + cl, sizeof(cfgs) - cl, "%s%u:%s", cl ? " " : "", cv, fn.ncm ? "NCM" : "ECM");
+        if (!pick || (pick_ncm && !fn.ncm)) { pick = cv; pick_ncm = fn.ncm; }
+    }
+    if (!pick) { memset(&s_e, 0, sizeof(s_e)); return false; }
+    memcpy(s_e.cfgs, cfgs, sizeof(s_e.cfgs)); s_e.cfgs[sizeof(s_e.cfgs) - 1] = 0;
+    do {
+        const uint8_t cv = pick;
+        size_t total = 0;
+        if (!read_config(cv, cfgbuf, sizeof(cfgbuf), &total)) break;
+        cdc_eth_fn_t fn;
+        if (!cdc_find_eth_function(cfgbuf, total, &fn)) break;
+        if (!cdc_build_min_config(&fn, cv, synth, sizeof(synth))) break;
 
         if (ctrl_xfer(0x00, 0x09, cv, 0, 0, NULL, NULL) != ESP_OK) {         /* SET_CONFIGURATION */
             ESP_LOGW(TAG, "SET_CONFIGURATION(%u) failed", cv);
-            continue;
+            break;
         }
         vTaskDelay(pdMS_TO_TICKS(20));
         memcpy(saved, active, CDC_MIN_CONFIG_LEN);
         memcpy((void *)active, synth, CDC_MIN_CONFIG_LEN);                   /* see the comment above */
-        s_e.fn = fn;
+        s_e.fn = fn;                     /* s_e.cfgs survives: only fn is replaced */
         s_e.fn.ep_notify = 0;
         s_e.alt_cfg = cv;
         ESP_LOGI(TAG, "%04X:%04X: switched to configuration %u (%s), data interface %u alt %u",
@@ -543,7 +589,7 @@ fail:
         ctrl_xfer(0x00, 0x09, 1, 0, 0, NULL, NULL);  /* back to the configuration the library believes in */
         memset(&s_e, 0, sizeof(s_e));
         return false;
-    }
+    } while (0);
     memset(&s_e, 0, sizeof(s_e));
     return false;
 }
@@ -650,4 +696,23 @@ void usbeth_status(char *buf, size_t cap)
              ip & 0xFF, (ip >> 8) & 0xFF, (ip >> 16) & 0xFF, ip >> 24,
              (unsigned long)s_rx_frames, (unsigned long)s_rx_apple, (unsigned long)s_rx_drop_ring,
              (unsigned long)s_tx_frames, (unsigned long)s_tx_apple, (unsigned long)s_tx_err);
+}
+
+void usbeth_diag(char *buf, size_t cap)
+{
+    if (!s_present) { if (cap) buf[0] = 0; return; }
+    int n = snprintf(buf, cap, "  cfg %u%s%s%s in %02X/%u out %02X/%u rx_size %u; IN transfers %lu (%lu B, last %lu B), overflow %lu",
+                     s_e.alt_cfg ? s_e.alt_cfg : 1, s_e.cfgs[0] ? " (offers " : "", s_e.cfgs, s_e.cfgs[0] ? ")" : "",
+                     s_e.fn.ep_in, s_e.fn.mps_in, s_e.fn.ep_out, s_e.fn.mps_out, (unsigned)s_e.rx_size,
+                     (unsigned long)s_rx_xfers, (unsigned long)s_rx_bytes, (unsigned long)s_rx_last_len, (unsigned long)s_rx_ovf);
+    if (!s_e.fn.ncm || n < 0 || (size_t)n >= cap) return;
+    n += snprintf(buf + n, cap - (size_t)n, "\r\n  ncm fmt %04X in max %lu div %u rem %u align %u; out max %lu div %u rem %u align %u dgrams %u; blocks without a datagram %lu",
+                  s_e.ntb.formats, (unsigned long)s_e.ntb.in_max, s_e.ntb.in_div, s_e.ntb.in_rem, s_e.ntb.in_align,
+                  (unsigned long)s_e.ntb.out_max, s_e.ntb.out_div, s_e.ntb.out_rem, s_e.ntb.out_align, s_e.ntb.out_max_dgrams,
+                  (unsigned long)s_rx_bad_ntb);
+    uint8_t hl = s_rx_bad_hdr_len;
+    if (hl && (size_t)n < cap) {
+        n += snprintf(buf + n, cap - (size_t)n, ", last began");
+        for (uint8_t i = 0; i < hl && (size_t)n + 4 < cap; i++) n += snprintf(buf + n, cap - (size_t)n, " %02X", s_rx_bad_hdr[i]);
+    }
 }

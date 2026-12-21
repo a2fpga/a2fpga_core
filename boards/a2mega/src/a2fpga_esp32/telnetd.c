@@ -46,6 +46,8 @@
 #include "menu.h"
 #include "ble_hid.h"
 #include "usbhost.h"
+#include "usbeth.h"
+#include "net_uplink.h"
 #include "esp_heap_caps.h"
 #include "esp_system.h"
 #include "esp_core_dump.h"
@@ -565,7 +567,7 @@ static void tn_exec_line(int fd, char *line)
     if (nt == 0)
         return;
     if (!strcmp(tok[0], "help") || !strcmp(tok[0], "?")) {
-        tn_puts(fd, "spireg <reg> [val] | screen | slotcap [clear | m2b0 q3|<n> | rec posted|any|notseen|anyns] | gs | gs set <idx> <val> | gs arm|listen|off|auto|mode <0-3>|hold <ms>|autotrig on|off|clear|freeze|run|trig|untrig | gs trace | gs events|evclear | gs type [-p <ms>] <text> | gs kbd [flush] | ble [pair|cancel|list|connect <n>|forget|radio on|off] | usb [retry on|off | port auto|usb1|video | probe <lba> [read]] | restart | hdd [trace] | meminfo | crash | tasks | fusb [reg [val]]\r\n");
+        tn_puts(fd, "spireg <reg> [val] | screen | slotcap [clear | m2b0 q3|<n> | rec posted|any|notseen|anyns] | gs | gs set <idx> <val> | gs arm|listen|off|auto|mode <0-3>|hold <ms>|autotrig on|off|clear|freeze|run|trig|untrig | gs trace | gs events|evclear | gs type [-p <ms>] <text> | gs kbd [flush] | ble [pair|cancel|list|connect <n>|forget|radio on|off] | usb [retry on|off | port auto|usb1|video | probe <lba> [read]] | restart | hdd [trace] | net | meminfo | crash | tasks | fusb [reg [val]]\r\n");
         return;
     }
     if (!strcmp(tok[0], "fusb")) {     /* raw FUSB302B register access (bench) */
@@ -635,6 +637,17 @@ static void tn_exec_line(int fd, char *line)
         }
         snprintf(b, sizeof(b), "answered too late: %lu", (unsigned long)disk_hdd_late_count());
         tn_console_line(&fd, b);
+        return;
+    }
+    if (!strcmp(tok[0], "net")) {
+        /* The serial CLI's `net`, reachable while USB1 is the host port. */
+        static char b[480];             /* not on the 6 KB telnetd stack */
+        snprintf(b, sizeof(b), "Uthernet II uplink: %s", net_uplink_name());
+        tn_console_line(&fd, b);
+        usbeth_status(b, sizeof(b));
+        tn_console_line(&fd, b);
+        usbeth_diag(b, sizeof(b));
+        if (b[0]) tn_console_line(&fd, b);
         return;
     }
     if (!strcmp(tok[0], "meminfo")) {

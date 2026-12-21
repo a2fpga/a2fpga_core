@@ -10,9 +10,12 @@
  * drivers are the compatibility play: any adapter whose configuration 1 is
  * ECM or NCM works without knowing the chip. The IDF host library only
  * enumerates configuration 1 (the enum-filter callback is compiled out of
- * the Arduino libs); dual-configuration Realtek parts that put ECM on
- * configuration 2 are reached by usbeth_attach_alt(), which switches the
- * device itself and hands the library a stand-in descriptor -- see usbeth.c.
+ * the Arduino libs); parts whose configuration 1 is vendor-specific
+ * (Realtek RTL8152/RTL8153: ECM on configuration 2; ASIX AX88179A/B: NCM on
+ * 2, ECM on 3) are reached by usbeth_attach_alt(), which prefers an ECM
+ * configuration over an NCM one, switches the device itself and hands the
+ * library a stand-in descriptor -- see usbeth.c. NCM has no working
+ * hardware result yet (AX88179B, 2026-12-20: no DHCP answer).
  *
  * Channel budget: the ESP32-S3 has eight host channels, one per pipe for
  * the life of a device (EP0 included). Hub 2 + USB stick 3 leave three: EP0
@@ -97,6 +100,12 @@ void usbeth_apple_counts(uint32_t *rx, uint32_t *tx);
 /* One-line status for the CLI / OSD, e.g.
  * "USB ETH: 0BDA:8152 ECM mac .. link UP ip 192.168.1.20 rx 120 tx 44" */
 void usbeth_status(char *buf, size_t cap);
+/* Second status block for the `net` command (serial and telnet): the
+ * configuration in use and what the others offered, endpoints, receive
+ * transfer / overflow counters, and for NCM the device's NTB parameters and
+ * the count of blocks that yielded no datagram. One or two lines joined by
+ * CR LF; empty when no adapter is attached. */
+void usbeth_diag(char *buf, size_t cap);
 
 /* Link assumed up when no NETWORK_CONNECTION notification arrives in time */
 #define USBETH_LINK_ASSUME_MS 3000

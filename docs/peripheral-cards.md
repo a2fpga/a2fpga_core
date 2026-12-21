@@ -146,7 +146,8 @@ notified of socket commands by a per-socket doorbell. MACRAW mode is implemented
 Contiki, Marinetti); the hardware TCP/UDP socket modes are not. On the Enhanced the frames go
 out a USB-Ethernet adapter (RTL8152 / ASIX vendor drivers); on the a2mega and a2p25 the ESP32
 bridges them to WiFi with MAC NAT, or to a CDC-ECM/NCM USB-Ethernet adapter on its USB-C port
-(same MAC NAT; see the ESP32 port notes). Design and the FPGA-to-firmware contract:
+(same MAC NAT; ECM is the working mode, on RTL8152B, RTL8153 and AX88179B adapters, and NCM does
+not work yet; see the ESP32 port notes). Design and the FPGA-to-firmware contract:
 [UTHERNET2.md](../boards/a2n20v2-Enhanced/docs/UTHERNET2.md) and
 [UTHERNET2_PROTOCOL.md](../boards/a2n20v2-Enhanced/docs/UTHERNET2_PROTOCOL.md); the ESP32 side in
 ESP32_ENHANCED_PORT.md. On the a2p25
