@@ -499,7 +499,8 @@ module top #(
 
     apple_video_gen #(
         .VRAM_READ_LATENCY(16),      // SDRAM via mem_port_cdc
-        .PIXEL_START_TICK(10)        // Fixed delay for deterministic SSP overlay timing
+        .PIXEL_START_TICK(10),       // Fixed delay for deterministic SSP overlay timing
+        .MODE_LATCH_PER_LINE(!USE_DIRECT_DISPLAY) // per line only on the Apple-timed framebuffer
     ) apple_video_gen (
         .clk_i(clk_logic_w),
         .reset_n_i(system_reset_n_w),

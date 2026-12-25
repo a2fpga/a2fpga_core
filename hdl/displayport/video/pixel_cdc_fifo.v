@@ -179,6 +179,16 @@ module pixel_cdc_fifo #(
     // a mux and a compare of flops instead of increment + gray + compare
     // ("rptr_bin -> ram_empty/D" +0.36 ns in a 60K roll).
     reg  [ADDR_BITS:0] rptr_gray_p1_r = {{ADDR_BITS{1'b0}}, 1'b1};   // bin2gray(1)
+    // 2026-12-24 (60K, clk_sym -0.664 ns in one roll of seven): written as
+    // "fetch ? bin2gray(rptr_bin + 2) : bin2gray(rptr_bin + 1)" the two
+    // increments were shared as rptr_bin + {fetch, !fetch}, which put fetch
+    // (the late signal: SOF bit -> packer pop -> b_take -> fetch) at the HEAD
+    // of the increment chain, five LUT levels ahead of the lookahead's D pins.
+    // Without a fetch rptr_bin does not move, so the lookahead simply holds;
+    // with one it takes bin2gray(rptr_bin + 2), a cone of flops only. fetch is
+    // now a select at the register and nothing else. Same value every cycle
+    // (mirror assertion below).
+    wire [ADDR_BITS:0] rptr_gray_p2_w = bin2gray(rptr_bin + 2'd2);
     // The two candidate compares are evaluated in parallel from flops and
     // selected by fetch — the (ADDR_BITS+1)-bit equality maps to a carry
     // chain on GW5A, and in series behind fetch (which itself starts from
@@ -210,7 +220,7 @@ module pixel_cdc_fifo #(
         wptr_bin_r   <= gray2bin(wptr_gray_r2);
         ram_empty    <= ram_empty_n;                      // cone (n)
         rptr_gray_p1_r <= rreset ? {{ADDR_BITS{1'b0}}, 1'b1} :
-                          fetch  ? bin2gray(rptr_bin + 2'd2) : bin2gray(rptr_bin + 1'b1);
+                          fetch  ? rptr_gray_p2_w : rptr_gray_p1_r;
         rlevel       <= wptr_bin_r - pop_cnt_r;
         pop_cnt_r    <= rreset ? {(ADDR_BITS+1){1'b0}} :
                         pop_w  ? pop_cnt_r + 1'b1 : pop_cnt_r;
@@ -244,6 +254,9 @@ module pixel_cdc_fifo #(
         if (pop_cnt_r !== (rptr_bin - {{ADDR_BITS{1'b0}}, a_valid} - {{ADDR_BITS{1'b0}}, rvalid_r}))
             $fatal(1, "pixel_cdc_fifo: pop counter diverged (pop_cnt=%0d rptr=%0d a=%b r=%b)",
                    pop_cnt_r, rptr_bin, a_valid, rvalid_r);
+        if (rptr_gray_p1_r !== bin2gray(rptr_bin + 1'b1))
+            $fatal(1, "pixel_cdc_fifo: read lookahead diverged (p1=%h rptr=%0d)",
+                   rptr_gray_p1_r, rptr_bin);
     end
     // synthesis translate_on
 

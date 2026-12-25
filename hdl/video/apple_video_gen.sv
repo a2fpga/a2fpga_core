@@ -36,9 +36,14 @@
 
 module apple_video_gen #(
     parameter VRAM_READ_LATENCY = 2,  // (unused, kept for documentation) 2=BSRAM, ~16=SDRAM
-    parameter PIXEL_START_TICK = 0    // 0=immediate (BSRAM), >0=fixed delay in pixel_clk_en ticks
+    parameter PIXEL_START_TICK = 0,   // 0=immediate (BSRAM), >0=fixed delay in pixel_clk_en ticks
                                       // after hsync before pixel output begins, for deterministic
                                       // SSP overlay timing when SDRAM priming latency varies
+    parameter bit MODE_LATCH_PER_LINE = 1 // 1 = take the soft switches at the start of every
+                                      // scanline (Apple-timed consumers: mid-frame mode splits
+                                      // land on the right line). 0 = once per frame, for a
+                                      // consumer whose scan is not in Apple timing
+                                      // (direct_display), where a per-line latch would tear.
 ) (
     input wire clk_i,
     input wire reset_n_i,
@@ -224,23 +229,23 @@ module apple_video_gen #(
         return vs;
     endfunction
 
-    // Memory address generation, per Sather
-    function automatic bit [15:0] lineaddr([9:0] y, input gr);
-        reg [15:0] a;
-        a[2:0] = 4'b0;
-        a[6:3] = ({ 1'b1, y[6], 1'b1, 1'b1}) +
-                 ({ y[7], 1'b1, y[7], 1'b1}) +
-                 ({ 3'b000,           y[6]});
-        a[9:7] = y[5:3];
-        a[14:10] = (hires_mode_r & gr) == 1'b0 ?
-            {2'b00, 1'b0, page2_r &  ~store80_r, ~(page2_r &  ~store80_r)} :
-            {page2_r &  ~store80_r, ~(page2_r &  ~store80_r), y[2:0]};
-        a[15] = 1'b0;
-        return a;
-    endfunction
 
     // ----------------------------------------------------------------------------------------------------------------
-    // Mode registers — latched once per frame at vsync
+    // Mode registers
+    //
+    // *_r      : the switches the line being rendered uses, held for the whole line.
+    // *_live_r : a free-running registered copy of the switches (one clk_i behind the bus).
+    // setup_*  : what the IDLE -> ACTIVE line setup uses (line address, 80-col phase, ...).
+    //
+    // MODE_LATCH_PER_LINE = 1: at every hsync taken in ST_IDLE, *_r <= *_live_r, and the
+    // setup reads *_live_r in that same cycle, so setup and render always agree and a
+    // switch flipped mid-frame takes effect on the next scanline.
+    // MODE_LATCH_PER_LINE = 0: *_r is latched once per frame, strictly before scanline 0
+    // is set up, and the setup reads *_r.
+    //
+    // Never set a line up from a view the line is not rendered with: doing so drew the
+    // first scanline after a mode change from the other mode's memory (Total Replay's
+    // attract mode showed $2000-$2027 as glyph tops and $0400-$0427 as hi-res bytes).
     // ----------------------------------------------------------------------------------------------------------------
 
     reg text_mode_r;
@@ -258,6 +263,53 @@ module apple_video_gen #(
     reg monochrome_mode_r;
     reg monochrome_dhires_mode_r;
     reg shrg_mode_r;
+
+    reg text_mode_live_r, page2_live_r, hires_mode_live_r, mixed_mode_live_r;
+    reg col80_live_r, store80_live_r, an3_live_r, altchar_live_r, video_bank_live_r;
+    reg [3:0] text_color_live_r, background_color_live_r;
+    reg monochrome_mode_live_r, monochrome_dhires_mode_live_r, shrg_mode_live_r;
+
+    always @(posedge clk_i) begin
+        video_bank_live_r             <= video_control_if.enable;
+        text_mode_live_r              <= video_control_if.text_mode(a2mem_if.TEXT_MODE);
+        page2_live_r                  <= video_control_if.page2(a2mem_if.PAGE2);
+        hires_mode_live_r             <= video_control_if.hires_mode(a2mem_if.HIRES_MODE);
+        mixed_mode_live_r             <= video_control_if.mixed_mode(a2mem_if.MIXED_MODE);
+        col80_live_r                  <= video_control_if.col80(a2mem_if.COL80);
+        store80_live_r                <= video_control_if.store80(a2mem_if.STORE80);
+        an3_live_r                    <= video_control_if.an3(a2mem_if.AN3);
+        altchar_live_r                <= video_control_if.altchar(a2mem_if.ALTCHAR);
+        text_color_live_r             <= video_control_if.text_color(a2mem_if.TEXT_COLOR);
+        background_color_live_r       <= video_control_if.background_color(a2mem_if.BACKGROUND_COLOR);
+        monochrome_mode_live_r        <= video_control_if.monochrome_mode(a2mem_if.MONOCHROME_MODE);
+        monochrome_dhires_mode_live_r <= video_control_if.monochrome_dhires_mode(a2mem_if.MONOCHROME_DHIRES_MODE);
+        shrg_mode_live_r              <= video_control_if.shrg_mode(a2mem_if.SHRG_MODE);
+    end
+
+    wire setup_text_w    = MODE_LATCH_PER_LINE ? text_mode_live_r  : text_mode_r;
+    wire setup_page2_w   = MODE_LATCH_PER_LINE ? page2_live_r      : page2_r;
+    wire setup_hires_w   = MODE_LATCH_PER_LINE ? hires_mode_live_r : hires_mode_r;
+    wire setup_mixed_w   = MODE_LATCH_PER_LINE ? mixed_mode_live_r : mixed_mode_r;
+    wire setup_col80_w   = MODE_LATCH_PER_LINE ? col80_live_r      : col80_r;
+    wire setup_store80_w = MODE_LATCH_PER_LINE ? store80_live_r    : store80_r;
+    wire setup_an3_w     = MODE_LATCH_PER_LINE ? an3_live_r        : an3_r;
+    wire [3:0] setup_background_w = MODE_LATCH_PER_LINE ? background_color_live_r : background_color_r;
+
+    // Memory address generation, per Sather. Called only at line setup, so it reads the
+    // setup_* view of the switches (see "Mode registers" above).
+    function automatic bit [15:0] lineaddr([9:0] y, input gr);
+        reg [15:0] a;
+        a[2:0] = 4'b0;
+        a[6:3] = ({ 1'b1, y[6], 1'b1, 1'b1}) +
+                 ({ y[7], 1'b1, y[7], 1'b1}) +
+                 ({ 3'b000,           y[6]});
+        a[9:7] = y[5:3];
+        a[14:10] = (setup_hires_w & gr) == 1'b0 ?
+            {2'b00, 1'b0, setup_page2_w &  ~setup_store80_w, ~(setup_page2_w &  ~setup_store80_w)} :
+            {setup_page2_w &  ~setup_store80_w, ~(setup_page2_w &  ~setup_store80_w), y[2:0]};
+        a[15] = 1'b0;
+        return a;
+    endfunction
 
     // ----------------------------------------------------------------------------------------------------------------
     // Line type
@@ -423,15 +475,25 @@ module apple_video_gen #(
     // ----------------------------------------------------------------------------------------------------------------
 
     wire visible_w = (pixel_stream.scanline < 9'd192);
-    wire next_GR = ~(text_mode_r | (pixel_stream.scanline[5] & pixel_stream.scanline[7] & mixed_mode_r));
+    wire next_GR = ~(setup_text_w | (pixel_stream.scanline[5] & pixel_stream.scanline[7] & setup_mixed_w));
 
-    wire [2:0] next_line_type_w = (!next_GR & !col80_r) ? TEXT40_LINE :
-        (!next_GR & col80_r) ? TEXT80_LINE :
-        (next_GR & !hires_mode_r & an3_r) ? LORES40_LINE :
-        (next_GR & col80_r & !hires_mode_r & !an3_r) ? LORES80_LINE :
-        (next_GR & !col80_r & hires_mode_r & an3_r) ? HIRES40_LINE :
-        (next_GR & col80_r & hires_mode_r & !an3_r) ? HIRES80_LINE :
+    wire [2:0] next_line_type_w = (!next_GR & !setup_col80_w) ? TEXT40_LINE :
+        (!next_GR & setup_col80_w) ? TEXT80_LINE :
+        (next_GR & !setup_hires_w & setup_an3_w) ? LORES40_LINE :
+        (next_GR & setup_col80_w & !setup_hires_w & !setup_an3_w) ? LORES80_LINE :
+        (next_GR & !setup_col80_w & setup_hires_w & setup_an3_w) ? HIRES40_LINE :
+        (next_GR & setup_col80_w & setup_hires_w & !setup_an3_w) ? HIRES80_LINE :
         TEXT40_LINE;
+
+    // When *_r is loaded from *_live_r. Per line: every hsync that finds the generator idle
+    // (blanking lines included, so line 0 is never special). Per frame: before scanline 0 —
+    // at each blanking-line hsync when the consumer raises them (scan_timer, whose vsync is
+    // the same cycle as scanline 0's hsync and is therefore skipped), else at vsync
+    // (direct_display, which raises no blanking hsync).
+    wire mode_latch_w = MODE_LATCH_PER_LINE ?
+        (pixel_stream.hsync && (state_r == ST_IDLE)) :
+        ((pixel_stream.vsync && !(pixel_stream.hsync && visible_w)) ||
+         (pixel_stream.hsync && !visible_w));
 
     // ----------------------------------------------------------------------------------------------------------------
     // Pixel output — RGB888 from palette
@@ -501,23 +563,22 @@ module apple_video_gen #(
 
             video_rd_o <= 1'b0;
 
-            // Vsync: latch mode registers
-            if (pixel_stream.vsync) begin
-                video_bank_r             <= video_control_if.enable;
-                text_mode_r             <= video_control_if.text_mode(a2mem_if.TEXT_MODE);
-                page2_r                 <= video_control_if.page2(a2mem_if.PAGE2);
-                hires_mode_r            <= video_control_if.hires_mode(a2mem_if.HIRES_MODE);
-                mixed_mode_r            <= video_control_if.mixed_mode(a2mem_if.MIXED_MODE);
-                col80_r                 <= video_control_if.col80(a2mem_if.COL80);
-                store80_r               <= video_control_if.store80(a2mem_if.STORE80);
-                an3_r                   <= video_control_if.an3(a2mem_if.AN3);
-                altchar_r               <= video_control_if.altchar(a2mem_if.ALTCHAR);
+            if (mode_latch_w) begin
+                video_bank_r             <= video_bank_live_r;
+                text_mode_r              <= text_mode_live_r;
+                page2_r                  <= page2_live_r;
+                hires_mode_r             <= hires_mode_live_r;
+                mixed_mode_r             <= mixed_mode_live_r;
+                col80_r                  <= col80_live_r;
+                store80_r                <= store80_live_r;
+                an3_r                    <= an3_live_r;
+                altchar_r                <= altchar_live_r;
 
-                text_color_r            <= video_control_if.text_color(a2mem_if.TEXT_COLOR);
-                background_color_r      <= video_control_if.background_color(a2mem_if.BACKGROUND_COLOR);
-                monochrome_mode_r       <= video_control_if.monochrome_mode(a2mem_if.MONOCHROME_MODE);
-                monochrome_dhires_mode_r <= video_control_if.monochrome_dhires_mode(a2mem_if.MONOCHROME_DHIRES_MODE);
-                shrg_mode_r             <= video_control_if.shrg_mode(a2mem_if.SHRG_MODE);
+                text_color_r             <= text_color_live_r;
+                background_color_r       <= background_color_live_r;
+                monochrome_mode_r        <= monochrome_mode_live_r;
+                monochrome_dhires_mode_r <= monochrome_dhires_mode_live_r;
+                shrg_mode_r              <= shrg_mode_live_r;
             end
 
             case (state_r)
@@ -544,7 +605,7 @@ module apple_video_gen #(
                     pix_delay_r <= 1'b0;
                     pix_step4_r <= (next_line_type_w == HIRES80_LINE || next_line_type_w == LORES80_LINE) ? 2'd1 : 2'd0;
                     pix_step7_r <= 3'd0;
-                    pix_color_r <= next_GR ? 4'h0 : background_color_r;
+                    pix_color_r <= next_GR ? 4'h0 : setup_background_w;
 
                     state_r <= ST_ACTIVE;
                 end

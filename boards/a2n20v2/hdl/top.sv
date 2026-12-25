@@ -397,7 +397,8 @@ module top #(
 
         apple_video_gen #(
             .VRAM_READ_LATENCY(2),   // BSRAM (sdpram32)
-            .PIXEL_START_TICK(0)     // horizontal centering via direct_display H_GEN_START
+            .PIXEL_START_TICK(0),    // horizontal centering via direct_display H_GEN_START
+            .MODE_LATCH_PER_LINE(0)  // HDMI-locked scan: soft switches once per frame
         ) apple_video_gen (
             .clk_i(clk_logic_w),
             .reset_n_i(system_reset_n_w),

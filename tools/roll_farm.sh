@@ -169,6 +169,12 @@ setup_roll() {
         --include 'impl/pnr/*.cfg' --include 'impl/gwsynthesis/*.cfg' --include 'impl/synthesize/*.cfg' \
         "$bdir/" "$r/$brel/"
     ln -sfn "$REPO/hdl" "$r/hdl"
+    # Sibling board directories the project borrows sources from (the a2p25
+    # projects list ../a2mega/hdl/... files): link each one read-only.
+    local sib
+    for sib in $(/usr/bin/grep -o '"\.\./[A-Za-z0-9_-]*/' "$bdir/$gprj" | sort -u | tr -d '"' | cut -d/ -f2); do
+        [ -d "$(dirname "$bdir")/$sib" ] && ln -sfn "$(dirname "$bdir")/$sib" "$r/$(dirname "$brel")/$sib"
+    done
     cp "$REPO/tools/build.sh" "$REPO/tools/resource_report.py" "$REPO/tools/hr_pin_check.py" "$r/tools/"
 }
 

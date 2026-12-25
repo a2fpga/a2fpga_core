@@ -184,6 +184,36 @@ sequencing are in `boards/a2mega/docs/gs_socket_65816_scoping.md` (sections 3.3 
 it before chasing any socket compatibility bug. The slot-side bus interface above is unchanged
 in socket mode.
 
+## Predictive clock recovery (`ENABLE_CLOCK_SYNC`)
+
+[`apple_timer`](../hdl/bus/apple_timer.sv) is an opt-in replacement for the plain CDC
+synchronizers in `a2bus_timing` (enable with the `ENABLE_CLOCK_SYNC` parameter, plumbed
+through every `apple_bus` variant; default **off** on all boards). It is a predictive
+digital PLL: an NCO phase-locks to the pad 7M rising edges with latency compensation, and
+a self-calibrating cycle tracker derives PHI0/PHI1 from the recovered 14M event stream —
+learning the PHI1 duty, the stretched "long cycle" (16 × 14M periods, every 65th cycle)
+placement and interval, and *predicting* long cycles so regenerated edges never mis-fire.
+
+Compared to the CDC path (edges 2–3 logic ticks late with ±1 tick sampling jitter),
+regenerated edges land on the logic tick nearest the true pad edge — in simulation, mean
+error < 1 ns and worst case < 1 tick, even with "choppy" PHI1 edges (multiple threshold
+crossings over tens of ns, as seen on some Apple II+ machines): a 2-of-3 majority vote
+removes bounce pulses and edges outside a small accept window around the prediction are
+ignored. On chopped edges the plain CDC path double-fires `phi1_posedge` roughly every
+third cycle in simulation; `apple_timer` emits zero doubles.
+
+There is deliberately **no PAL/NTSC configuration** (like the CDC path, it is
+zero-config): the frequency trim (±1.5%) measures the machine and self-tunes — a Euro
+Apple's 14.238 MHz master is only 5,600 ppm off the NTSC nominal and the loop parks the
+trim there in ~20 µs, with identical output alignment afterwards. Crystal aging (±20 ppm
+after 40 years) and temperature drift are rounding errors on the same mechanism. `PHASE_OFFSET_Q8` shifts all outputs in 1/256-tick
+units if a consumer needs the legacy phase. Until lock (and on sustained loss of lock)
+the outputs transparently fall back to the plain `cdc` path, so behavior is never worse
+than today; `sync_lock_o` reports status. Extras when locked: `clk_2M_o` (Q3-style) and
+`extended_cycle_o` (high during predicted long cycles). Verified by
+[`tests/bus/apple_timer_tb.sv`](../tests/bus/apple_timer_tb.sv) (iverilog; run command in
+its header) against a jittery, ringing pad model in both NTSC and PAL runs.
+
 ## Bus-timing gotcha (IIgs)
 
 `a2bus_timing` synchronizes the Apple clocks into `clk_logic` and can **denoise** `phi1`. Denoising

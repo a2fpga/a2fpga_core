@@ -46,9 +46,11 @@
 /* .ino: releases the ESP32-driven Apple /RES (no-op where the FPGA owns it) */
 void a2_reset_hold_release(const char *why);
 #include "usbstorage.h"   /* USB stick as the image volume (backend switch) */
+#include "usbhost.h"      /* usbhost_settling(): hold /RES while a stick is on its way */
 #include "settings.h"     /* persisted image overrides + slot map */
 #include "audio_ctl.h"    /* Mockingboard level, applied with the slot map */
 #include "disk.h"
+#include "ftpd.h"         /* FTP sessions around a storage swap */
 #include "gs_socket.h"
 
 static const char *TAG = "disk";
@@ -1345,9 +1347,7 @@ static void serve_hdd(int ch)
 static void apply_slot_map(void)
 {
     for (int i = 0; i < 8; i++) {
-        uint8_t c = settings()->slot_cards[i];
-        if (c == 0xFF)
-            c = settings_slot_hw_defaults[i];
+        uint8_t c = settings_slot_effective(i);
         fpga_link_lock();
         fpga_reg_write(A2REG_SLOT_SELECT, (uint8_t)i);
         fpga_reg_write(A2REG_SLOT_CARD, c);
@@ -1356,10 +1356,8 @@ static void apply_slot_map(void)
     fpga_reg_write(A2REG_SLOT_RECONFIG, 1);   /* slotmaker reconfig strobe */
 
     uint8_t eff[8];
-    for (int i = 0; i < 8; i++) {
-        uint8_t c = settings()->slot_cards[i];
-        eff[i] = (c == 0xFF) ? settings_slot_hw_defaults[i] : c;
-    }
+    for (int i = 0; i < 8; i++)
+        eff[i] = settings_slot_effective(i);
     DLOGI("SLOTS: %d %d %d %d %d %d %d %d",
           eff[0], eff[1], eff[2], eff[3], eff[4], eff[5], eff[6], eff[7]);
 }
@@ -1388,7 +1386,9 @@ void disk_poll(void)
         bool usb = false;
         if (usbstorage_take_pending(&usb)) {
             disk_unmount_all();
+            ftpd_storage_swap_begin();   /* no FTP file open across the swap */
             storage_activate(usb);
+            ftpd_storage_swap_end();
             DLOGI("STORAGE: %s", usb ? "USB STICK" : "FLASH FS");
             g_remount_req = true;
         }
@@ -1421,8 +1421,13 @@ void disk_poll(void)
              * needs a moment to enumerate and mount before the Apple scans.
              * gs_socket_ready(): the in-socket 65C816 auto-arm must have
              * settled before /RES rises (bench G30; PR #34). */
+            /* Past the deadline, wait on while the USB host is still bringing
+             * devices up (usbhost_settling): a stick behind a hub with other
+             * devices mounts 11-12 s in, after the Apple had scanned its
+             * slots. Capped at 14 s, inside the FPGA's 15 s backstop. */
+            int64_t up = esp_timer_get_time();
             if ((any && !g_remount_req && gs_socket_ready()) ||
-                esp_timer_get_time() > 10000000) {
+                (up > 10000000 && !(usbhost_settling() && up < 14000000))) {
                 /* Program the slot map JUST before the release — this late in
                  * boot the link is proven good (the mounts above ran over it),
                  * and the Apple II is still held in reset so the reconfig is

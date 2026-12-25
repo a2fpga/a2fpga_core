@@ -19,6 +19,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <ctype.h>
+#include <errno.h>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -32,6 +33,7 @@
 #include "lwip/netif.h"
 
 #include "disk.h"
+#include "usbstorage.h"
 #include "osd_console.h"
 #include "ftpd.h"
 #include "esp_heap_caps.h"
@@ -39,6 +41,7 @@
 #define FTP_PORT    21
 #define CWD_MAX     192
 #define XFER_CHUNK  1460
+#define SESS_STACK  8192   /* 4096 overflowed on a RETR from the stick (12-07) */
 #define ROOT        "/sdcard"
 
 #define MAX_SESSIONS 3
@@ -49,11 +52,112 @@ typedef struct {
     char    cwd[CWD_MAX];             /* "" = volume root          */
     char    rnfr[CWD_MAX];            /* pending RNFR source       */
     uint8_t xbuf[XFER_CHUNK];
+    uint32_t storage_gen;             /* s_storage_gen this session started on */
+    bool     stale;                   /* storage was swapped under the session */
+    TaskHandle_t  task;
+    volatile bool done;               /* session over, task parked for ftpd    */
     volatile bool in_use;
 } ftps_t;
 
 static ftps_t *s_sess;                   /* MAX_SESSIONS, PSRAM (ftpd_init) */
-static SemaphoreHandle_t s_fslock;
+static SemaphoreHandle_t s_fslock;       /* every file operation, and storage swaps */
+static uint32_t s_storage_gen;           /* bumped by each swap (under s_fslock)    */
+static bool     s_swap_locked;
+
+/* What is mounted at /sdcard changes when a stick comes or goes. A session
+ * belongs to the storage it started on, for two reasons: its stack was
+ * placed for that storage (session_start), and a FILE or DIR opened on the
+ * old volume must not be used on the new one. The disk task brackets the
+ * swap with these two calls. */
+void ftpd_storage_swap_begin(void)
+{
+    if (!s_fslock)
+        return;                            /* server not started yet */
+    xSemaphoreTake(s_fslock, portMAX_DELAY);
+    s_swap_locked = true;
+    s_storage_gen++;
+}
+
+void ftpd_storage_swap_end(void)
+{
+    if (!s_swap_locked)
+        return;
+    s_swap_locked = false;
+    xSemaphoreGive(s_fslock);
+}
+
+/* Take the filesystem for one operation. False (lock not held) once the
+ * storage has been swapped: the operation must not run, and session() hangs
+ * up after the current command. */
+static bool fs_begin(ftps_t *fs)
+{
+    xSemaphoreTake(s_fslock, portMAX_DELAY);
+    if (fs->storage_gen == s_storage_gen)
+        return true;
+    xSemaphoreGive(s_fslock);
+    fs->stale = true;
+    return false;
+}
+
+static void fs_end(void) { xSemaphoreGive(s_fslock); }
+
+static int fs_stat(ftps_t *fs, const char *path, struct stat *st)
+{
+    if (!fs_begin(fs)) return -1;
+    int r = stat(path, st);
+    fs_end();
+    return r;
+}
+
+static int fs_unlink(ftps_t *fs, const char *path)
+{
+    if (!fs_begin(fs)) return -1;
+    int r = unlink(path);
+    fs_end();
+    return r;
+}
+
+static int fs_mkdir(ftps_t *fs, const char *path)
+{
+    if (!fs_begin(fs)) return -1;
+    int r = mkdir(path, 0775);
+    fs_end();
+    return r;
+}
+
+static int fs_rmdir(ftps_t *fs, const char *path)
+{
+    if (!fs_begin(fs)) return -1;
+    int r = rmdir(path);
+    fs_end();
+    return r;
+}
+
+static int fs_rename(ftps_t *fs, const char *from, const char *to)
+{
+    if (!fs_begin(fs)) return -1;
+    int r = rename(from, to);
+    fs_end();
+    return r;
+}
+
+static FILE *fs_open(ftps_t *fs, const char *path, const char *mode)
+{
+    if (!fs_begin(fs)) return NULL;
+    FILE *f = fopen(path, mode);
+    fs_end();
+    return f;
+}
+
+/* After a swap the FILE is abandoned, not closed: its descriptor number may
+ * already belong to a file the disk task opened on the new volume. */
+static bool fs_close(ftps_t *fs, FILE *f)
+{
+    if (!fs_begin(fs)) return false;
+    int r = fclose(f);
+    fs_end();
+    return r == 0;
+}
 
 static void reply(ftps_t *fs, const char *s)
 {
@@ -197,17 +301,25 @@ static int data_accept(ftps_t *fs)
 static const char *k_mon[12] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
                                  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
 
-static void send_list(int dfd, const char *rel, bool names_only)
+/* False if the listing could not be read or sent in full. */
+static bool send_list(ftps_t *fs, int dfd, const char *rel, bool names_only)
 {
     char full[CWD_MAX + 16];
     fullpath(rel, full, sizeof(full));
 
-    xSemaphoreTake(s_fslock, portMAX_DELAY);
+    /* The lock is held across the sends, so a client that stops reading must
+     * not be able to hold up a storage swap for good. */
+    struct timeval tv = { .tv_sec = 10, .tv_usec = 0 };
+    lwip_setsockopt(dfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    if (!fs_begin(fs))
+        return false;
     DIR *d = opendir(full);
     if (!d) {
-        xSemaphoreGive(s_fslock);
-        return;
+        fs_end();
+        return false;
     }
+    bool ok = true;
     struct dirent *de;
     while ((de = readdir(d)) != NULL) {
         char line[192];
@@ -231,10 +343,14 @@ static void send_list(int dfd, const char *rel, bool names_only)
                          (tmv.tm_mday >= 1 && tmv.tm_mday <= 31) ? tmv.tm_mday : 1,
                          tmv.tm_year + 1900, de->d_name);
         }
-        lwip_send(dfd, line, n, 0);
+        if (lwip_send(dfd, line, n, 0) < 0) {
+            ok = false;
+            break;
+        }
     }
     closedir(d);
-    xSemaphoreGive(s_fslock);
+    fs_end();
+    return ok;
 }
 
 /* ---- transfers ------------------------------------------------------------ */
@@ -243,9 +359,7 @@ static void do_retr(ftps_t *fs, const char *rel)
     char full[CWD_MAX + 16];
     fullpath(rel, full, sizeof(full));
 
-    xSemaphoreTake(s_fslock, portMAX_DELAY);
-    FILE *f = fopen(full, "rb");
-    xSemaphoreGive(s_fslock);
+    FILE *f = fs_open(fs, full, "rb");
     if (!f) {
         reply(fs, "550 Not found.");
         return;
@@ -253,15 +367,23 @@ static void do_retr(ftps_t *fs, const char *rel)
     reply(fs, "150 Opening data connection.");
     int dfd = data_accept(fs);
     if (dfd < 0) {
-        fclose(f);
+        fs_close(fs, f);
         reply(fs, "425 No data connection.");
         return;
     }
     bool ok = true;
     for (;;) {
-        xSemaphoreTake(s_fslock, portMAX_DELAY);
+        if (!fs_begin(fs)) {
+            ok = false;
+            break;
+        }
         size_t r = fread(fs->xbuf, 1, XFER_CHUNK, f);
-        xSemaphoreGive(s_fslock);
+        bool rerr = r < XFER_CHUNK && ferror(f);   /* not the end of the file */
+        fs_end();
+        if (rerr) {
+            ok = false;
+            break;
+        }
         if (r == 0)
             break;
         if (lwip_send(dfd, fs->xbuf, (int)r, 0) < 0) {
@@ -271,7 +393,7 @@ static void do_retr(ftps_t *fs, const char *rel)
         if (r < XFER_CHUNK)
             break;
     }
-    fclose(f);
+    fs_close(fs, f);
     lwip_close(dfd);
     reply(fs, ok ? "226 Transfer complete." : "426 Transfer aborted.");
 }
@@ -285,9 +407,7 @@ static void do_stor(ftps_t *fs, const char *rel)
     char full[CWD_MAX + 16];
     fullpath(rel, full, sizeof(full));
 
-    xSemaphoreTake(s_fslock, portMAX_DELAY);
-    FILE *f = fopen(full, "wb");
-    xSemaphoreGive(s_fslock);
+    FILE *f = fs_open(fs, full, "wb");
     if (!f) {
         reply(fs, "550 Cannot create file.");
         return;
@@ -295,7 +415,7 @@ static void do_stor(ftps_t *fs, const char *rel)
     reply(fs, "150 Opening data connection.");
     int dfd = data_accept(fs);
     if (dfd < 0) {
-        fclose(f);
+        fs_close(fs, f);
         reply(fs, "425 No data connection.");
         return;
     }
@@ -308,15 +428,19 @@ static void do_stor(ftps_t *fs, const char *rel)
             ok = false;
             break;
         }
-        xSemaphoreTake(s_fslock, portMAX_DELAY);
+        if (!fs_begin(fs)) {
+            ok = false;
+            break;
+        }
         size_t w = fwrite(fs->xbuf, 1, (size_t)r, f);
-        xSemaphoreGive(s_fslock);
+        fs_end();
         if (w != (size_t)r) {
             ok = false;               /* volume full? */
             break;
         }
     }
-    fclose(f);
+    if (!fs_close(fs, f))             /* the last buffered bytes go out here */
+        ok = false;
     lwip_close(dfd);
     reply(fs, ok ? "226 Transfer complete." : "426 Transfer aborted.");
     if (ok)
@@ -334,6 +458,10 @@ static void session(ftps_t *fs)
     reply(fs, "220 A2FPGA a2mega FTP ready.");
 
     for (;;) {
+        if (fs->stale) {
+            reply(fs, "421 Storage changed; connect again.");
+            return;
+        }
         char c;
         int r = lwip_recv(fs->ctl, &c, 1, 0);
         if (r <= 0)
@@ -378,7 +506,7 @@ static void session(ftps_t *fs)
             } else if (!strcmp(line, "CWD")) {
                 if (resolve(fs, arg, path, sizeof(path))) {
                     fullpath(path, full, sizeof(full));
-                    if (stat(full, &st) == 0 && S_ISDIR(st.st_mode)) {
+                    if (fs_stat(fs, full, &st) == 0 && S_ISDIR(st.st_mode)) {
                         snprintf(fs->cwd, sizeof(fs->cwd), "%s", path);
                         replyf(fs, "250 \"/%s\"", fs->cwd);
                     } else {
@@ -411,13 +539,13 @@ static void session(ftps_t *fs)
                     reply(fs, "425 No data connection.");
                     continue;
                 }
-                send_list(dfd, path, nl);
+                bool sent = send_list(fs, dfd, path, nl);
                 lwip_close(dfd);
-                reply(fs, "226 Directory send OK.");
+                reply(fs, sent ? "226 Directory send OK." : "451 Listing failed.");
             } else if (!strcmp(line, "SIZE")) {
                 if (resolve(fs, arg, path, sizeof(path))) {
                     fullpath(path, full, sizeof(full));
-                    if (stat(full, &st) == 0 && !S_ISDIR(st.st_mode)) {
+                    if (fs_stat(fs, full, &st) == 0 && !S_ISDIR(st.st_mode)) {
                         replyf(fs, "213 %lu", (unsigned long)st.st_size);
                         continue;
                     }
@@ -436,7 +564,7 @@ static void session(ftps_t *fs)
             } else if (!strcmp(line, "DELE")) {
                 if (resolve(fs, arg, path, sizeof(path)) && !path_mounted(path)) {
                     fullpath(path, full, sizeof(full));
-                    if (unlink(full) == 0) {
+                    if (fs_unlink(fs, full) == 0) {
                         reply(fs, "250 Deleted.");
                         continue;
                     }
@@ -445,7 +573,7 @@ static void session(ftps_t *fs)
             } else if (!strcmp(line, "MKD") || !strcmp(line, "XMKD")) {
                 if (resolve(fs, arg, path, sizeof(path))) {
                     fullpath(path, full, sizeof(full));
-                    if (mkdir(full, 0775) == 0) {
+                    if (fs_mkdir(fs, full) == 0) {
                         replyf(fs, "257 \"/%s\" created.", path);
                         continue;
                     }
@@ -454,7 +582,7 @@ static void session(ftps_t *fs)
             } else if (!strcmp(line, "RMD") || !strcmp(line, "XRMD")) {
                 if (resolve(fs, arg, path, sizeof(path))) {
                     fullpath(path, full, sizeof(full));
-                    if (rmdir(full) == 0) {
+                    if (fs_rmdir(fs, full) == 0) {
                         reply(fs, "250 Removed.");
                         continue;
                     }
@@ -471,7 +599,7 @@ static void session(ftps_t *fs)
                     char full2[CWD_MAX + 16];
                     fullpath(fs->rnfr, full, sizeof(full));
                     fullpath(path, full2, sizeof(full2));
-                    if (rename(full, full2) == 0) {
+                    if (fs_rename(fs, full, full2) == 0) {
                         reply(fs, "250 Renamed.");
                         fs->rnfr[0] = 0;
                         continue;
@@ -498,9 +626,49 @@ static void session_thread(void *arg)
     pasv_close(fs);
     lwip_close(fs->ctl);
     fs->ctl = -1;
-    fs->in_use = false;
     osd_log("FTP: CLIENT DISCONNECTED");
-    vTaskDelete(NULL);
+    fs->done = true;
+    for (;;)
+        vTaskSuspend(NULL);                /* sessions_reap() deletes us */
+}
+
+/* Free finished sessions. A task made with ...WithCaps must be deleted with
+ * vTaskDeleteWithCaps or its stack is never returned, and that is best done
+ * from another task. */
+static void sessions_reap(void)
+{
+    for (int i = 0; i < MAX_SESSIONS; i++) {
+        ftps_t *fs = &s_sess[i];
+        if (fs->in_use && fs->done && eTaskGetState(fs->task) == eSuspended) {
+            vTaskDeleteWithCaps(fs->task);
+            fs->task = NULL;
+            fs->done = false;
+            fs->in_use = false;
+        }
+    }
+}
+
+/* Start the session task with its stack where the storage allows it. On the
+ * stick, files go FatFS -> USB and the stack may live in PSRAM (heap diet
+ * 11-19). Without a stick /sdcard is LittleFS on the ESP32's own flash, and
+ * a flash operation turns the cache, and so PSRAM, off: ESP-IDF asserts if
+ * the calling task's stack is there. Those sessions take internal RAM. */
+static bool session_start(ftps_t *fs)
+{
+    xSemaphoreTake(s_fslock, portMAX_DELAY);
+    fs->storage_gen = s_storage_gen;
+    bool usb = usbstorage_is_usb();
+    xSemaphoreGive(s_fslock);
+    fs->stale = false;
+    fs->done  = false;
+
+    if (usb && xTaskCreatePinnedToCoreWithCaps(session_thread, "ftps", SESS_STACK, fs, 2,
+                                               &fs->task, 1,
+                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS)
+        return true;
+    return xTaskCreatePinnedToCoreWithCaps(session_thread, "ftps", SESS_STACK, fs, 2,
+                                           &fs->task, 1,
+                                           MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) == pdPASS;
 }
 
 static void ftpd_thread(void *arg)
@@ -528,12 +696,22 @@ static void ftpd_thread(void *arg)
     }
     osd_log("FTP: READY ON PORT 21");
 
+    /* wake once a second to free finished sessions */
+    struct timeval tv = { .tv_sec = 1, .tv_usec = 0 };
+    lwip_setsockopt(lfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
     for (;;) {
         int fd = lwip_accept(lfd, NULL, NULL);
+        int err = errno;
+        sessions_reap();
         if (fd < 0) {
-            vTaskDelay(pdMS_TO_TICKS(500));
+            if (err != EAGAIN && err != EWOULDBLOCK)
+                vTaskDelay(pdMS_TO_TICKS(500));
             continue;
         }
+        /* the 1 s timeout is the listener's, not the client's */
+        struct timeval none = { .tv_sec = 0, .tv_usec = 0 };
+        lwip_setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &none, sizeof(none));
         ftps_t *fs = NULL;
         for (int i = 0; i < MAX_SESSIONS; i++) {
             if (!s_sess[i].in_use) {
@@ -551,14 +729,14 @@ static void ftpd_thread(void *arg)
         fs->ctl = fd;
         fs->pasv = -1;
         osd_log("FTP: CLIENT CONNECTED");
-        /* FTP only touches lwIP and the stick (FatFS -> USB), never ESP flash,
-         * so its stacks may live in PSRAM (heap diet 11-19) */
-        /* 8192 since 2026-12-07: at 4096 a RETR from the USB stick overflowed
-         * this stack a few seconds in (`crash`: task ftps, cause 65), on the
-         * Nov 20 firmware too. */
-        if (xTaskCreatePinnedToCoreWithCaps(session_thread, "ftps", 8192, fs, 2, NULL, 1,
-                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS)
-            xTaskCreatePinnedToCore(session_thread, "ftps", 6144, fs, 2, NULL, 1);
+        if (!session_start(fs)) {
+            const char *nomem = "421 Out of memory.\r\n";
+            lwip_send(fd, nomem, (int)strlen(nomem), 0);
+            lwip_close(fd);
+            fs->ctl = -1;
+            fs->in_use = false;
+            osd_log("FTP: NO MEMORY FOR A SESSION");
+        }
     }
 }
 
@@ -574,6 +752,8 @@ void ftpd_init(void)
         if (!s_sess) return;
     }
     s_fslock = xSemaphoreCreateMutex();
+    if (!s_fslock) return;
+    /* the listener itself never touches files, so PSRAM is fine here */
     if (xTaskCreatePinnedToCoreWithCaps(ftpd_thread, "ftpd", 4096, NULL, 2, NULL, 1,
                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS)
         xTaskCreatePinnedToCore(ftpd_thread, "ftpd", 4096, NULL, 2, NULL, 1);

@@ -136,6 +136,14 @@ typedef struct {
  * slots.hex — the FPGA's power-on slot configuration. */
 extern const uint8_t settings_slot_hw_defaults[8];
 
+/* Effective card for slot i given a map entry: DEFAULT (0xFF) resolves to the
+ * hardware map, and a card that can only live in one slot (Videx: slot 3)
+ * resolves to EMPTY anywhere else. settings_slot_effective() applies it to
+ * the saved map; every path that writes the slot map to the FPGA goes
+ * through one of the two. */
+uint8_t settings_slot_resolve(uint8_t card, int i);
+uint8_t settings_slot_effective(int i);
+
 /* Image override for HDD unit u (0..3): hdd_img or hdd_img_x. */
 char *settings_hdd_img(int u);
 

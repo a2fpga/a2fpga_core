@@ -48,11 +48,22 @@ the finished frame out at HDMI timing.
   on the a2mega and a2p25 (source-resolution lines scaled x3/x5 into a centred 1920x1080 raster
   for the DisplayPort core). [`framebuffer_480p`](../hdl/video/framebuffer_480p.sv) is the 480p
   ancestor of the 1080p module.
+- **Format changes (`framebuffer_1080p`):** `fb_width` / `fb_height` change at the Apple's vsync,
+  which is asynchronous to the output raster. The read side takes them once per output frame, on
+  raster line 0, and shows the border colour for the frame(s) in which the single buffer still
+  holds lines of the previous format (one frame per switch into or out of SHR or Videx). Taken
+  live, the line pitch, width and height changed in the middle of an output frame and exposed
+  the tail of the previous SHR picture, which the shorter Apple frames never overwrite. Bench:
+  `sim/framebuffer_1080p/run.sh`.
 - **Boards today:** `a2mega` (DDR3), `a2p25` (HyperRAM), the `a2n20v2-Enhanced` `_fb` build
   (SDRAM); the deprecated `a2n20v2-GS` build was the first SDRAM user.
 - **Beam-racing: kept intact** — because capture is clocked by the Apple's own video timing,
   software that races the beam (*Arkanoid*, *Bugz*) reproduces faithfully; the finished frame is
-  just presented to HDMI delayed by up to one frame, which is invisible.
+  just presented to HDMI delayed by up to one frame, which is invisible. Video memory is
+  fetched live per scanline, and `apple_video_gen` takes the soft switches at the start of
+  **every scanline** (`MODE_LATCH_PER_LINE = 1`, the default), so a mid-frame mode split lands
+  on the right line. Granularity is one scanline: a switch flipped mid-line applies from the
+  next line, not mid-line as on the real machine.
 
 > **Why the framebuffer is the consumer that keeps beam-racing intact** (it's counterintuitive):
 > the win isn't the buffer itself, it's that the generator is clocked by the *Apple's* video
@@ -72,6 +83,8 @@ clock and sends RGB straight to the HDMI encoder — same generators, no framebu
 - **Beam-racing: breaks** — with no buffer to bridge the Apple-vs-HDMI clock mismatch, VRAM is
   sampled whenever the HDMI scan arrives, so mid-frame effects land at the wrong place and tear.
   This is an inherent limit of having no framebuffer, **not** a defect of `direct_display`.
+  Instantiate `apple_video_gen` with `MODE_LATCH_PER_LINE(0)` here: the soft switches are then
+  taken once per frame, so a mode change never tears partway down the HDMI frame.
 - On `a2n20v2-GS`, `USE_DIRECT_DISPLAY` (default `0` = framebuffer) selects this consumer. It was
   first added to isolate SDRAM "ghosting" artifacts, and is now the intended model for
   framebuffer-less boards (see the direction below).
@@ -129,7 +142,7 @@ synchronous to the consumer's clock (typically `clk_logic`).
 |---|---|---|
 | `pixel_clk_en` | input | Clock enable. Advance exactly one pixel on each cycle it's high. **Not a clock.** |
 | `hsync` | input | Scanline-start pulse (1 cycle). |
-| `vsync` | input | Frame-start pulse (1 cycle) — latch mode registers here. |
+| `vsync` | input | Frame-start pulse (1 cycle). With `scan_timer` it is the **same cycle** as scanline 0's `hsync` — see the mode-latch rule below. |
 | `scanline` | input `[8:0]` | Current scanline number (0–261). |
 | `r`,`g`,`b` | output `[7:0]` | RGB888 for the current pixel. |
 | `active` | output | High during valid visible pixels. |
@@ -146,6 +159,16 @@ synchronous to the consumer's clock (typically `clk_logic`).
 - Don't assume back-to-back pixels: the framebuffer consumer strobes `pixel_clk_en` with a gap
   (**`GAP_CYCLES ≥ 2`** — the DDR3 write group needs a 1-cycle gap), and `direct_display`
   strobes it at the HDMI pixel rate. Your generator must be correct for any `pixel_clk_en` cadence.
+- **Never set a line up from a mode the line is not rendered with.** With the Apple-timed
+  consumer `vsync` and scanline 0's `hsync` coincide, so a generator that latches its mode at
+  `vsync` and computes the line address at `hsync` uses the *old* mode for the address and the
+  *new* one for rendering on the first frame after a switch (Total Replay's attract mode showed
+  this as a one-frame flash on line 0). `apple_video_gen` keeps a free-running registered copy
+  of the switches and loads its per-line registers from it at the line-start `hsync`; test:
+  [`sim/apple_video_gen/`](../sim/apple_video_gen/run.sh). `vgc_gen` keeps SHR on/off per
+  frame (the board's output mux and the framebuffer geometry switch per frame), but its line-0
+  start reads the switch itself on the `vsync` cycle, as the mux does; test:
+  [`sim/vgc_gen/`](../sim/vgc_gen/run.sh).
 - **VRAM reads are not part of this interface.** The generator owns its own memory-read ports
   (`video_address_o`/`video_rd_o`/`video_data_i`, or `vgc_*`), kept separate so memory
   arbitration is decoupled from pixel timing.
@@ -169,7 +192,8 @@ A generator module should:
      (TEXT/HIRES/COL80/etc.) and external enable.
 3. **Drive its own memory-read port** for whatever it displays (character ROM / screen RAM),
    the way the existing generators route `video_*` / `vgc_*`.
-4. **Produce RGB888 + `active`** on `pixel_clk_en` cycles, latching mode/base-address at `vsync`.
+4. **Produce RGB888 + `active`** on `pixel_clk_en` cycles, latching mode/base-address at the
+   line-start `hsync` (per frame instead for an HDMI-locked consumer) — see the mode-latch rule above.
 
 To wire it into a board, instantiate it alongside the existing generators and feed its
 `pixel_stream_if` into the board's consumer (`framebuffer_writer` or `direct_display`), or
@@ -210,9 +234,10 @@ It renders, top-left:
 **Enable:** the board profile switches it (`A2_INSTR_DEBUG_OVERLAY`; on the Enhanced
 `A2_INSTR_FORCE_DEBUG_OVERLAY` makes it always-on, default 0) or the runtime toggle (the
 **`s2`** button on the Tang Nano boards; the ESP32 menu on the a2mega). It is off in the
-a2p25 profile since the first clean full-core fit. On the a2mega it is a stage of the clk_pix
-chain (the framebuffer's `H_TRIGGER_LEAD` is counted through it), so turning it off is a
-stage-preserving bypass, not a removal (see [build_profiles.md](build_profiles.md)). When you
+a2p25 profile since the first clean full-core fit, and off in the a2mega profile since
+2026-12-24 (the ESP32 debug registers carry what it showed). On the a2mega it is a stage of the
+clk_pix chain (the framebuffer's `H_TRIGGER_LEAD` is counted through it), so off there is a
+stage-preserving bypass (`ENABLE=0` keeps the pipeline registers), not a removal (see [build_profiles.md](build_profiles.md)). When you
 need to surface a value on screen, this is the mechanism — don't fight the text-screen /
 `video_control` override.
 

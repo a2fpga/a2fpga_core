@@ -79,7 +79,6 @@ typedef enum {
  * or mi_add() silently overwrites the last row. */
 #define MENU_MAX_ITEMS (DISK_LIST_MAX + 8)
 #define MENU_LABEL_LEN 38          /* full row when the value is empty */
-#define MENU_VALUE_COL 26          /* label clip when a value is shown */
 #define MENU_VALUE_LEN 12
 
 typedef struct menu_item {
@@ -180,11 +179,18 @@ static void paint(void)
         char val[MENU_VALUE_LEN + 2];
         selectable_hint(m, val, sizeof(val));
         char line[41];
-        if (val[0])
-            snprintf(line, sizeof(line), " %-*.*s%*.*s ",
-                     MENU_VALUE_COL, MENU_VALUE_COL, m->label,
-                     40 - 2 - MENU_VALUE_COL, MENU_VALUE_LEN, val);
-        else
+        if (val[0]) {
+            /* Value right-aligned at the edge; the label gets every column
+             * the value doesn't use (at least one space between them). A
+             * fixed 26-column label clip cut labels such as the slot screen's
+             * "SAVE (APPLIES AT NEXT BOOT)" even though its value is "*". */
+            int vlen = (int)strlen(val);
+            if (vlen > MENU_VALUE_LEN)
+                vlen = MENU_VALUE_LEN;
+            int lw = MENU_LABEL_LEN - vlen - 1;
+            snprintf(line, sizeof(line), " %-*.*s %*.*s ",
+                     lw, lw, m->label, vlen, vlen, val);
+        } else
             snprintf(line, sizeof(line), " %-38.38s ", m->label);
         put_row(ROW_ITEMS_TOP + i, line, idx == cur);
     }
@@ -316,23 +322,36 @@ static const char *card_name(uint8_t id)
     case A2CARD_DISK_II:      return "DISK II";
     case A2CARD_UTHERNET2:    return "UTHERNET II";
     case A2CARD_HDD:          return "PRODOS HDD";
+    case A2CARD_VIDEX:        return "VIDEX 80-COL";
     case 0xFF:                return "DEFAULT";
     default:                  return "?";
     }
 }
 
-/* cycle order for the per-slot choice */
-static const uint8_t k_slot_choices[] = { 0xFF, 0, 1, 2, 3, 4, 5, 6 };
+/* cycle order for the per-slot choice. VIDEX is offered only in slot 3:
+ * a Videx VideoTerm only ever works in slot 3 of an Apple ][+ (the
+ * gateware refuses to enable it anywhere else, and settings_slot_resolve
+ * maps a stray one to EMPTY). Like every other card here it is offered
+ * whether or not the running core was built with it: only the a2p25
+ * Apple II variant (a2p25_ii) has a Videx, and a card id no core module
+ * answers to leaves the slot empty. */
+static const uint8_t k_slot_choices[] = { 0xFF, 0, 1, 2, 3, 4, 5, 6, A2CARD_VIDEX };
 #define N_SLOT_CHOICES ((int)sizeof(k_slot_choices))
+
+static bool slot_choice_allowed(int slot, uint8_t card)
+{
+    return card != A2CARD_VIDEX || slot == A2CARD_VIDEX_SLOT;
+}
 
 static uint8_t s_slot_draft[8];        /* edited map; 0xFF = hw default */
 static bool    s_slot_back_warned;     /* B pressed once with unsaved edits */
 
-/* Effective card for slot i given a map entry (DEFAULT resolves to the
- * hardware map). */
+/* Effective card for slot i given a map entry: DEFAULT resolves to the
+ * hardware map, and a Videx outside slot 3 resolves to EMPTY (the same
+ * rule the boot-time apply uses, here applied to the draft). */
 static uint8_t slot_resolve(uint8_t c, int i)
 {
-    return (c == 0xFF) ? settings_slot_hw_defaults[i] : c;
+    return settings_slot_resolve(c, i);
 }
 
 static bool slots_dirty(void)
@@ -380,7 +399,9 @@ static void slots_change(int id, int dir)
     for (int i = 0; i < N_SLOT_CHOICES; i++)
         if (k_slot_choices[i] == *sc)
             idx = i;
-    idx = (idx + dir + N_SLOT_CHOICES) % N_SLOT_CHOICES;
+    do {
+        idx = (idx + dir + N_SLOT_CHOICES) % N_SLOT_CHOICES;
+    } while (!slot_choice_allowed(id, k_slot_choices[idx]));
     *sc = k_slot_choices[idx];
     s_slot_back_warned = false;
 
@@ -397,6 +418,8 @@ static void slots_change(int id, int dir)
             }
         }
     }
+    if (!msg[0] && eff == A2CARD_VIDEX)
+        snprintf(msg, sizeof(msg), " VIDEX: ][+ ONLY - PR#3 FOR 80 COL");
     if (!msg[0] && slots_dirty())
         snprintf(msg, sizeof(msg), " UNSAVED - SAVE TO KEEP");
     set_status(msg);
@@ -490,7 +513,9 @@ static void slots_build(void)
             mark = '!';
         else if (s_slot_draft[i] != settings()->slot_cards[i])
             mark = '*';
-        snprintf(label, sizeof(label), "%cSLOT %d (NOW:%s)", mark, i,
+        /* worst case "*SLOT 7 NOW:MOCKINGBOARD" + gap + 12-char draft
+         * value = 37 of the 38 columns */
+        snprintf(label, sizeof(label), "%cSLOT %d NOW:%s", mark, i,
                  card_name(slot_live_card(i)));
         menu_item_t *m = mi_add(MI_CHOICE, label, card_name(s_slot_draft[i]));
         m->on_change = slots_change;

@@ -808,6 +808,17 @@ t24n:
         lda #$80
         sta $C036
         jsr rspin
+        ; ... the keyboard micro's status register: the ROM's wait for it (FF/83E4: 7500
+        ;     polls, then "Fatal system error -> 0911").  The rule from one poll to the next,
+        ;     so the loop takes the machine's time; then fast again, some 20 us after the last
+        ldx #$20
+t27a:   dex
+        beq t27b
+        lda $C027
+        ror a
+        bra t27a
+t27b:   jsr rspin
+        jsr rspin
         ; ... and with I/O and language card shadowing inhibited in banks 00/01 ($C035 bit 6):
         ;     $C0D9 there is RAM and no drive's motor.  At the machine's normal speed, so that
         ;     every cycle is on the socket (in fast mode that RAM is the card's own and the rules

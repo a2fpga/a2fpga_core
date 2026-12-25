@@ -30,6 +30,8 @@ module apple_bus #(
     parameter int CLOCK_SPEED_HZ = 54_000_000,                      // 18.52 ns
     parameter int APPLE_HZ = 14_318_181,
     parameter bit ENABLE_DENOISE = 0,
+    parameter bit ENABLE_CLOCK_SYNC = 0,
+    parameter int PHASE_OFFSET_Q8 = 0,
     parameter int CYCLE_COUNT = CLOCK_SPEED_HZ * 14 / APPLE_HZ,     // 52
     parameter int APPLE_14M_CYCLE_COUNT = CLOCK_SPEED_HZ / APPLE_HZ, // 3
     parameter int PHASE_COUNT = CYCLE_COUNT / 2,                    // 26
@@ -53,6 +55,7 @@ module apple_bus #(
     input sw_gs_i,
     // {0, sw_gs (effective), iie_detected, gs_autodetect, gs_event_cnt[3:0]} — debug
     output [7:0] gs_status_o,
+    output sync_lock_o,             // clock-sync DPLL lock (0 unless ENABLE_CLOCK_SYNC)
 
     a2bus_if.master a2bus_if,
 
@@ -144,7 +147,9 @@ module apple_bus #(
 
     a2bus_timing #(
         .CLOCK_SPEED_HZ(CLOCK_SPEED_HZ),
-        .ENABLE_DENOISE(ENABLE_DENOISE)
+        .ENABLE_DENOISE(ENABLE_DENOISE),
+        .ENABLE_CLOCK_SYNC(ENABLE_CLOCK_SYNC),
+        .PHASE_OFFSET_Q8(PHASE_OFFSET_Q8)
     ) a2bus_timing_inst(
         .clk_logic_i(clk_logic_i),
         .a2_phi1_i(a2_phi1_i),
@@ -167,7 +172,12 @@ module apple_bus #(
         .clk_7M_posedge_o(a2bus_if.clk_7M_posedge),
         .clk_7M_negedge_o(a2bus_if.clk_7M_negedge),
         
-        .clk_14M_posedge_o(a2bus_if.clk_14M_posedge)
+        .clk_14M_posedge_o(a2bus_if.clk_14M_posedge),
+        .clk_2M_o(),
+        .clk_2M_posedge_o(),
+        .clk_2M_negedge_o(),
+        .extended_cycle_o(),
+        .sync_lock_o(sync_lock_o)
     );
 
     // data and address latches on input

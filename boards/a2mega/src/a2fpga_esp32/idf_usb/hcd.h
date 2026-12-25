@@ -5,6 +5,8 @@
  */
 
 #pragma once
+#ifndef A2_IDF_HCD_H   // A2FPGA: #pragma once does not hold across the two paths the Arduino build reaches this file by
+#define A2_IDF_HCD_H
 
 #ifdef __cplusplus
 extern "C" {
@@ -546,3 +548,5 @@ esp_err_t hcd_urb_abort(urb_t *urb);
 #ifdef __cplusplus
 }
 #endif
+
+#endif // A2_IDF_HCD_H

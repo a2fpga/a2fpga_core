@@ -28,6 +28,10 @@ extern "C" {
 void     usbhost_start(void);
 /* true once the PHY has been switched to OTG host mode */
 bool     usbhost_active(void);
+/* true while the host has brought a device up, or had one at address 0,
+ * within the last 2 s: a stick may still be about to mount. False when the
+ * port is not in host mode. Any task. */
+bool     usbhost_settling(void);
 /* a gamepad (XInput) is attached and initialised */
 bool     usbhost_pad_present(void);
 /* any HID keyboard / consumer-control device is attached */
