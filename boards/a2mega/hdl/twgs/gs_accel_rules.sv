@@ -35,7 +35,16 @@
 //     drive the ROM serves at the machine's fast rate with loops timed for
 //     it.  The ROM's own driver takes slot 6's detect bit out of CYAREG and
 //     sets bit 7 before it selects the drive (ROM 01, FF/5DB3), so the FPI
-//     does not slow for it and the first two rules do not see it.
+//     does not slow for it and the first two rules do not see it, or
+//   * the keyboard micro's data or status register ($C026, $C027) was accessed
+//     in the last ADB_CLKS clks.  The ROM waits for the micro in loops of 7500
+//     polls of $C027 and takes the count running out for a dead micro.  A poll
+//     is 5.9 us at the machine's pace (44 ms in all) and 1.96 us in fast mode
+//     (14.7 ms), and in the SYNC of every reset the micro initialises the
+//     Desktop Bus for about that long before it takes the next byte: the ROM
+//     stopped with "Fatal system error -> 0911" (docs/gs_socket_s7_accel_only_build.md,
+//     section 3o).  Every poll restarts the time, so a wait runs at the
+//     machine's pace from its second poll to its end.
 //
 // Slot 6's latch by itself is no rule: $C0E9 is whatever register 9 of a card
 // in slot 6 is (the size register of this project's hard disk card, read in
@@ -56,7 +65,10 @@
 // step boundary, a step or two after the access that caused it - long before
 // anything a drive does.
 //
-module gs_accel_rules (
+module gs_accel_rules #(
+    parameter int ADB_CLKS = 2048        // the machine's pace this long after $C026/$C027: several polls' time
+                                         // (19.5 us at 105 MHz), and short, as every interrupt reads $C027 once
+) (
     input  logic        clk,
     input  logic        rst_n,
     input  logic        cpu_rst_n_i,     // the core's reset (the machine's /RES)
@@ -73,13 +85,34 @@ module gs_accel_rules (
     wire io_bank = ((bus_a_i[23:17] == 7'h00) & ~shadow6_i) | (bus_a_i[23:17] == 7'h70);
     wire mot_hit = io_bank & (bus_a_i[15:6] == 10'b1100_0000_11) & (bus_a_i[3:1] == 3'b100);
 
+    wire adb_hit = io_bank & (bus_a_i[15:1] == 15'h6013);            // $C026, $C027
+
+    localparam int AW = $clog2(ADB_CLKS);
+    logic          adb_hit_q, adb_slow;
+    logic [AW-1:0] adb_cnt;
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            adb_hit_q <= 1'b0; adb_slow <= 1'b0; adb_cnt <= '0;
+        end else begin
+            adb_hit_q <= bus_evt_i & adb_hit;
+            if (adb_hit_q) begin
+                adb_slow <= 1'b1;
+                adb_cnt  <= AW'(ADB_CLKS - 1);
+            end else if (adb_slow) begin
+                adb_cnt <= adb_cnt - 1'b1;
+                if (adb_cnt == '0) adb_slow <= 1'b0;
+            end
+        end
+    end
+
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             motor_o <= '0; slow_o <= 1'b0;
         end else begin
             if (!cpu_rst_n_i)             motor_o <= '0;
             else if (bus_evt_i & mot_hit) motor_o[bus_a_i[5:4]] <= bus_a_i[0];
-            slow_o <= en_i & (~cyareg_i[7] | (|(motor_o & cyareg_i[3:0])) | (motor_o[2] & sel35_i));
+            slow_o <= en_i & (~cyareg_i[7] | (|(motor_o & cyareg_i[3:0])) | (motor_o[2] & sel35_i) | adb_slow);
         end
     end
 endmodule

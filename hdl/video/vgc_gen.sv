@@ -88,6 +88,14 @@ module vgc_gen (
     // =========================================================================
 
     reg shrg_mode_r;
+    // SHR on/off as the line-start decision must see it. shrg_mode_r is latched at vsync,
+    // and with the Apple-timed consumer (scan_timer) vsync is the same cycle as scanline 0's
+    // hsync, so ST_IDLE saw the PREVIOUS frame's value for line 0: the first SHR frame left
+    // line 0 unrendered (the board's output mux, latched on the same vsync, had already
+    // switched to this generator, so the framebuffer kept a stale line 0 for one frame).
+    // On that cycle take the switch itself, exactly as the board mux does.
+    wire shrg_start_w = pixel_stream.vsync ?
+        video_control_if.shrg_mode(a2mem_if.SHRG_MODE) : shrg_mode_r;
     reg [7:0] render_line_r;
     reg [12:0] pix_addr_r;
 
@@ -223,7 +231,7 @@ module vgc_gen (
             // IDLE — wait for hsync on a visible SHR scanline
             // -----------------------------------------------------------------
             ST_IDLE: begin
-                if (pixel_stream.hsync && pixel_stream.scanline < 9'd200 && shrg_mode_r) begin
+                if (pixel_stream.hsync && pixel_stream.scanline < 9'd200 && shrg_start_w) begin
                     render_line_r <= pixel_stream.scanline[7:0];
                     pix_addr_r <= {5'b0, pixel_stream.scanline[7:0]} * 13'd40;
                     prev_palette_r <= 4'd0;

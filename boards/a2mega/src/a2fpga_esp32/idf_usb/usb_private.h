@@ -5,6 +5,8 @@
  */
 
 #pragma once
+#ifndef A2_IDF_USB_PRIVATE_H   // A2FPGA: #pragma once does not hold across the two paths the Arduino build reaches this file by
+#define A2_IDF_USB_PRIVATE_H
 
 #include <stddef.h>
 #include <stdbool.h>
@@ -98,3 +100,5 @@ void urb_free(urb_t *urb);
 #ifdef __cplusplus
 }
 #endif
+
+#endif // A2_IDF_USB_PRIVATE_H

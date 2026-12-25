@@ -1440,7 +1440,8 @@ module top #(
             // refresh beat against the scanline rate. Holding output until a fixed
             // tick (> worst-case priming) raster-locks the start and removes the
             // jitter. Plain a2n20v2 keeps 0 (BSRAM = constant latency).
-            .PIXEL_START_TICK(20)
+            .PIXEL_START_TICK(20),
+            .MODE_LATCH_PER_LINE(0)  // HDMI-locked scan: soft switches once per frame
         ) apple_video_gen (
             .clk_i(clk_logic_w),
             .reset_n_i(system_reset_n_w),

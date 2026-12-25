@@ -46,7 +46,9 @@ RAMs are in use), so the card has two full cores built from one source.
 
 The framebuffer, the Apple memory shadow and (IIgs variant) the DOC wavetable live in the
 HyperRAM. The hard disk card serves volumes up to 32 MB on this board (its SmartPort mode is
-switched off here). Slot assignments are set from the on-screen menu.
+switched off here). Slot assignments are set from the on-screen menu. The Videx is not in the
+default slot map: on the Apple II variant choose VIDEX 80-COL for slot 3 (the only slot it is
+offered in, in place of the Uthernet II) under SLOT ASSIGNMENTS, then `PR#3` on an Apple II+.
 
 ## Bitstreams in this folder
 

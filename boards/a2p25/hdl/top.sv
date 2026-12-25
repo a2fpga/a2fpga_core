@@ -77,7 +77,9 @@ module top #(
 
     parameter int GS = 0,                       // IIgs mode is autodetected (apple_bus); forcing it did not change SHR/DOC (10-11)
     parameter int ENABLE_FILTER = 1,            // audio_out IIR low-pass + DC blocker on clk_logic ahead of the CDC
-    parameter int ENABLE_DENOISE = 0,           // Enable denoise of clocks
+    parameter int ENABLE_DENOISE = `A2_BUS_DENOISE, // cdc_denoise on PHI1/Q3/7M (a2p25_profile.vh): II variant only
+    parameter bit ENABLE_CLOCK_SYNC = `A2_BUS_CLOCK_SYNC,     // apple_timer predictive clock recovery (a2p25_profile.vh)
+    parameter int CLOCK_SYNC_PHASE_Q8 = `A2_BUS_CLOCK_SYNC_PHASE_Q8,
     parameter bit CLEAR_APPLE_VIDEO_RAM = 1,    // Clear video ram on startup
     parameter bit HDMI_SLEEP_ENABLE = 0,        // Sleep video output on CPU stop
     parameter bit IRQ_OUT_ENABLE = 1,           // Allow driving IRQ to Apple bus
@@ -290,10 +292,29 @@ module top #(
         .OEN(!a2_d_dir)
     );
 
+    // Clock-sync status, read at reg 0x79 when ENABLE_CLOCK_SYNC:
+    //   bit0     = DPLL locked now
+    //   bits 7:1 = lock drops (locked -> unlocked) since configuration,
+    //              saturating at 127
+    // 0x01 = locked, never dropped. 0x00 = never locked. An odd value above
+    // 1 = locked now after (value-1)/2 drops; two reads apart show whether
+    // it is still dropping.
+    wire sync_lock_w;
+    reg       sync_lock_d_r  = 1'b0;
+    reg [6:0] sync_drops_r   = 7'd0;
+    always @(posedge clk_logic_w) begin
+        sync_lock_d_r <= sync_lock_w;
+        if (sync_lock_d_r && !sync_lock_w && sync_drops_r != 7'd127)
+            sync_drops_r <= sync_drops_r + 7'd1;
+    end
+    wire [7:0] sync_dbg_w = {sync_drops_r, sync_lock_w};
+
     apple_bus #(
         .GS(GS),
         .CLOCK_SPEED_HZ(CLOCK_SPEED_HZ),
         .ENABLE_DENOISE(ENABLE_DENOISE),
+        .ENABLE_CLOCK_SYNC(ENABLE_CLOCK_SYNC),
+        .PHASE_OFFSET_Q8(CLOCK_SYNC_PHASE_Q8),
         // This carrier's level shifters: sample M2B0 the way the rev-0 a2p25
         // bus did (2FF + phase count 12), not at the a2mega's Q3 edge.
         .M2B0_PHASE_SAMPLE(0),
@@ -309,6 +330,7 @@ module top #(
 
         .sw_gs_i(1'b0),               // no DIP: IIgs mode comes from the autodetect
         .gs_status_o(gs_status_w),
+        .sync_lock_o(sync_lock_w),
 
         .a2bus_if(a2bus_if),
 
@@ -1303,6 +1325,12 @@ module top #(
     wire [7:0] hdd_d_w;
     wire hdd_rd;
 
+    // From the connector: the MCU's mount pass is over (or there is no MCU).
+    // Until it is high an unmounted unit answers NOT_READY and the boot ROM
+    // polls; after it, NO_DEVICE and the ROM moves on. The ROM has no budget
+    // of its own, so this MUST be wired or an empty HDD card hangs the boot.
+    wire storage_settled_w;
+
     HDD #(
         .ENABLE(HDD_ENABLE),
         .ID(HDD_ID)
@@ -1313,6 +1341,7 @@ module top #(
         .rd_en_o(hdd_rd),
         .ram_hdd_if(hdd_ram_if),
         .volumes(hdd_volumes),
+        .storage_settled_i(storage_settled_w),
         .smartport_en_i(1'b0)
     );
 
@@ -1735,7 +1764,8 @@ module top #(
         .COLOR_BITS(18),
         .FB_READ_BURST_WORDS(8),
         .LINE_BANKS(4),            // 4 BSRAM blocks, not 8 (RESOURCE_AUDIT B3)
-        .TEST_PATTERN(0)
+        .TEST_PATTERN(0),
+        .TALL_VSCALE4(VIDEX_ENABLE) // the 216-line Videx plane scans out x4 (864 lines)
     ) u_framebuffer (
         .clk              (clk_logic_w),
         .clk_pixel        (clk_pixel_w),
@@ -2445,6 +2475,7 @@ module top #(
     ) esp32_ospi (
         .clk(clk_logic_w),
         .rst_n(device_reset_n_w),
+        .storage_settled_o(storage_settled_w),
         .sclk(esp_sclk),
         .data_i(esp_data_i),
         .data_o(esp_data_o),
@@ -2483,7 +2514,7 @@ module top #(
         .dbg_resp_ovfl_i(`A2_DBG(dbg_resp_ovfl_sync1)),
         .dbg_shadow_rd_i(`A2_DBG(shadow_dbg_rd_state_w)),
         .dbg_vgc_starved_i(`A2_DBG(vgc_dbg_starved_w)),
-        .dbg_usb_line_i(`A2_DBG(dbg_usb_line_w)),
+        .dbg_usb_line_i(ENABLE_CLOCK_SYNC ? sync_dbg_w : `A2_DBG(dbg_usb_line_w)),   // 0x79
         .dbg_usb_pc_i(`A2_DBG(dbg_usb_pc_w)),
         .dbg_usb_desc_i(`A2_DBG(usb_dbg_desc_sync1)),
         .dbg_usb_flags_i(`A2_DBG(usb_dbg_flags_sync1)),

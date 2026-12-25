@@ -208,7 +208,13 @@ module sdram #(
     state_fsm state;
 
     // TODO: Could use fewer bits
-    reg [31:0] delay_counter = 0;
+    // Sized to its largest value, the end of the INIT sequence (every later
+    // load is a handful of cycles). At 32 bits the "> 0" test in DELAY was a
+    // 32-input zero-detect in front of the SDRAM_A enables, the next-worst
+    // clk_sdram path of the 108 MHz dual-rate build (+0.451 ns on one roll).
+    localparam DELAY_BITS = $clog2(CYCLES_UNTIL_REFRESH2_END + SETTING_T_MRD_MIN_LOAD_MODE_CLOCK_CYCLES + 2) > 8
+                          ? $clog2(CYCLES_UNTIL_REFRESH2_END + SETTING_T_MRD_MIN_LOAD_MODE_CLOCK_CYCLES + 2) : 8;
+    reg [DELAY_BITS-1:0] delay_counter = 0;
     // The number of words we're reading
     reg [3:0] read_counter = 0;
 
@@ -278,6 +284,72 @@ module sdram #(
         return result;
     endfunction
 
+    // Registered copy of get_priority_port() and of that port's two queue
+    // bits, kept in step with the queues by computing them from the queues'
+    // next state. IDLE launches the ACTIVE command from these, so the row
+    // address reaches the pad register through one port mux. Taken straight
+    // from the queue flops, the priority encode and the address mux were in
+    // series in front of SDRAM_A: 8 LUT levels plus a 2.1 ns hop to the IO
+    // register, -0.355 ns at 108 MHz on one CI roll of the a2n20v2-Enhanced
+    // dual-rate build (run 51490442068, 2026-12-24). The values are the same
+    // every cycle; nothing about the port arbitration or its timing changes.
+    // refresh_counter >= CYCLES_PER_REFRESH, registered the same way: the
+    // 16-bit compare was the next thing in front of pri_wr_r / SDRAM_A.
+    reg               refresh_due_r = 1'b0;
+    always @(posedge clk) begin
+        if (!reset) begin
+            if (state == IDLE && refresh_due_r)
+                refresh_due_r <= 1'b0;                   // counter returns to 0
+            else if (state != INIT)
+                refresh_due_r <= ({1'b0, refresh_counter} + 17'd1) >= {1'b0, CYCLES_PER_REFRESH[15:0]};
+        end
+    end
+
+    reg [PORT_BITS:0] pri_port_r = 0;
+    reg               pri_wr_r   = 1'b0;
+    reg               pri_rd_r   = 1'b0;
+
+    logic             wr_queue_n[NUM_PORTS-1:0];
+    logic             rd_queue_n[NUM_PORTS-1:0];
+    logic [PORT_BITS:0] pri_port_n;
+    always_comb begin
+        // the queue updates of the process below, in its assignment order
+        for (int i = 0; i < NUM_PORTS; i++) begin
+            wr_queue_n[i] = port_wr_queue[i];
+            rd_queue_n[i] = port_rd_queue[i];
+            if (port_wr_req[i])
+                wr_queue_n[i] = 1'b1;
+            else if (port_rd_req[i])
+                rd_queue_n[i] = 1'b1;
+        end
+        // set_active_command() clears the write queue of the port it starts
+        if (state == IDLE && !refresh_due_r &&
+            (pri_wr_r || pri_rd_r))
+            wr_queue_n[pri_port_r] = 1'b0;
+        if (state == READ)
+            rd_queue_n[active_port] = 1'b0;
+
+        pri_port_n = 0;
+        for (int i = 0; i < NUM_PORTS; i++) begin
+            if (wr_queue_n[i] || rd_queue_n[i]) begin
+                pri_port_n = i;
+                break;
+            end
+        end
+    end
+
+    always @(posedge clk) begin
+        if (reset) begin
+            pri_port_r <= 0;
+            pri_wr_r   <= 1'b0;
+            pri_rd_r   <= 1'b0;
+        end else begin
+            pri_port_r <= pri_port_n;
+            pri_wr_r   <= wr_queue_n[pri_port_n];
+            pri_rd_r   <= rd_queue_n[pri_port_n];
+        end
+    end
+
     // Activates a row
     task set_active_command(input [PORT_BITS:0] port);
         //$display("Priority port: %d", port);
@@ -292,7 +364,7 @@ module sdram #(
 
         active_port <= port;
         // Current construction takes two cycles to write next data
-        delay_counter <= CYCLES_FOR_ACTIVE_ROW > 32'h2 ? CYCLES_FOR_ACTIVE_ROW - 32'h2 : 32'h0;
+        delay_counter <= DELAY_BITS'(CYCLES_FOR_ACTIVE_ROW > 32'h2 ? CYCLES_FOR_ACTIVE_ROW - 32'h2 : 32'h0);
 
         port_wr_queue[port] <= 0;
     endtask
@@ -385,7 +457,7 @@ module sdram #(
 
             case (state)
                 INIT: begin
-                    delay_counter <= delay_counter + 32'h1;
+                    delay_counter <= delay_counter + 1'b1;
 
                     if (delay_counter == CYCLES_UNTIL_START_INHIBIT) begin
                         // Start setting inhibit
@@ -423,26 +495,26 @@ module sdram #(
 
                     current_io_operation <= IO_NONE;
 
-                    if (refresh_counter >= CYCLES_PER_REFRESH[15:0]) begin
+                    if (refresh_due_r) begin
                         // Trigger refresh
                         state <= DELAY;
                         delay_state <= IDLE;
-                        delay_counter <= CYCLES_FOR_AUTOREFRESH - 32'h2;
+                        delay_counter <= DELAY_BITS'(CYCLES_FOR_AUTOREFRESH - 32'h2);
 
                         refresh_counter <= 0;
 
                         sdram_command <= COMMAND_AUTO_REFRESH;
                     end else begin
-                        automatic logic [PORT_BITS:0] priority_port = get_priority_port();
+                        automatic logic [PORT_BITS:0] priority_port = pri_port_r;
 
-                        if (port_wr_queue[priority_port]) begin
+                        if (pri_wr_r) begin
                             state <= DELAY;
                             delay_state <= WRITE;
 
                             current_io_operation <= IO_WRITE;
 
                             set_active_command(priority_port);
-                        end else if (port_rd_queue[priority_port]) begin
+                        end else if (pri_rd_r) begin
                             state <= DELAY;
                             delay_state <= READ;
 
@@ -454,7 +526,7 @@ module sdram #(
                 end
                 DELAY: begin
                     if (delay_counter > 0) begin
-                        delay_counter <= delay_counter - 32'h1;
+                        delay_counter <= delay_counter - 1'b1;
                     end else begin
                         state <= delay_state;
                         delay_state <= IDLE;
@@ -471,7 +543,7 @@ module sdram #(
                     state <= DELAY;
                     // A write must wait for auto precharge (tWR) and precharge command period (tRP)
                     // Takes one cycle to get back to IDLE, and another to read command
-                    delay_counter <= CYCLES_AFTER_WRITE_FOR_NEXT_COMMAND;
+                    delay_counter <= DELAY_BITS'(CYCLES_AFTER_WRITE_FOR_NEXT_COMMAND);
 
                     active_port_entries = get_active_port();
 
@@ -507,7 +579,7 @@ module sdram #(
 
                         // Takes one cycle to go to read data, and one to actually read the data
                         // Fast input register delays operation by a cycle
-                        delay_counter <= CAS_LATENCY - 32'h2 + SETTING_USE_FAST_INPUT_REGISTER;
+                        delay_counter <= DELAY_BITS'(CAS_LATENCY - 32'h2 + SETTING_USE_FAST_INPUT_REGISTER);
                     end
 
                     active_port_entries = get_active_port();

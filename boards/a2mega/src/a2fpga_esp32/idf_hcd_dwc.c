@@ -17,6 +17,11 @@
  * that finds no channel free stays queued and starts when one is released.
  */
 
+// A2FPGA: -DA2_STOCK_HCD (make STOCK_HCD=1) compiles this file to nothing, so the
+// link takes hcd_dwc.o from the precompiled libusb.a: an A/B build for telling a
+// fault in the local change from one in the stock driver.
+#ifndef A2_STOCK_HCD
+
 #include <stdint.h>
 #include <string.h>
 #include <sys/queue.h>
@@ -2902,3 +2907,5 @@ esp_err_t hcd_urb_abort(urb_t *urb)
     HCD_EXIT_CRITICAL();
     return ESP_OK;
 }
+
+#endif // !A2_STOCK_HCD

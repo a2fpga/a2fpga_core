@@ -29,6 +29,25 @@
 `define A2_FEATURE_VIDEX_PSRAM    0   // Videx 2 KB VRAM in the HyperRAM instead of block RAM: saves 2 BSRAM for ~830 LUT and a tight CPU read-back; off (the Uthernet move made the room)
 `define A2_FEATURE_U2_BUF_PSRAM   0   // Uthernet II 16 KB packet buffers in the HyperRAM instead of 8 BSRAM (II variant; not yet on hardware)
 
+// ---- slot clock recovery ----
+// 1 = PHI1/Q3/7M through cdc_denoise (three equal samples), 0 = plain cdc.
+// An Apple II+ has multi-crossing PHI1 edges; plain cdc turned them into
+// extra phi0 edges and the Disk II read head, which counts 32 of them per
+// nibble, ran fast: the boot ROM never found sector 0 (12-21, josh's II+).
+// Denoise delays the recovered clocks ~55 ns. The IIgs has clean edges and
+// samples the ~140 ns M2B0 pulse a fixed count after PHI1, so it stays 0.
+`define A2_BUS_DENOISE            0
+// 1 = apple_timer (hdl/bus/apple_timer.sv): an NCO locked to 7M regenerates
+// PHI0/PHI1 instead of sampling them, with a 2-of-3 vote and an accept
+// window on PHI1. Replaces both paths above once locked; before lock, and
+// after a sustained loss, the outputs are the plain cdc path. Status at reg
+// 0x79: bit0 locked, bits 7:1 lock drops since configuration (01 = healthy).
+// PHASE_Q8 delays the regenerated edges in 1/256 logic ticks: 640 = 2.5
+// ticks = where plain cdc put them, which this board's bus sample counts
+// (ADDR/DATA/M2B0) were tuned against. 0 = true pad alignment.
+`define A2_BUS_CLOCK_SYNC          0
+`define A2_BUS_CLOCK_SYNC_PHASE_Q8 640
+
 // ---- instrumentation ----
 `define A2_INSTR_DEBUG_OVERLAY    0   // off since the first clean full-core fit (10-11)
 `define A2_INSTR_EVENT_LOG        0   // no CPU socket; GW5A-25 failed to place with it
@@ -50,6 +69,10 @@
 `define A2_FEATURE_SHR            0
 `undef  A2_INSTR_STATS
 `define A2_INSTR_STATS            0
+`undef  A2_BUS_DENOISE
+`define A2_BUS_DENOISE            1
+`undef  A2_BUS_CLOCK_SYNC
+`define A2_BUS_CLOCK_SYNC          1   // 12-22: boots a //e and a II+ (Disk II, Videx, CP/M); denoise above is then unused
 `ifndef A2P25_II_DROP_ONLY           // trial step A: removals only
 `undef  A2_FEATURE_SUPERSPRITE
 `define A2_FEATURE_SUPERSPRITE    1

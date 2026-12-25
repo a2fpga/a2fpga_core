@@ -66,6 +66,20 @@ REV_FLAGS = --build-property compiler.c.extra_flags=-DA2MEGA_BOARD_REV=$(BOARD_R
             --build-property compiler.cpp.extra_flags=-DA2MEGA_BOARD_REV=$(BOARD_REV)
 endif
 
+# STOCK_HCD=1: A/B build on the precompiled libusb.a host controller driver
+# instead of the vendored idf_hcd_dwc.c (control pipes then own a channel each,
+# so the 8-channel budget is tighter). Diagnostic only.
+STOCK_HCD ?= 0
+ifeq ($(STOCK_HCD),1)
+REV_FLAGS := $(subst -DA2MEGA_BOARD_REV=,-DA2_STOCK_HCD -DA2MEGA_BOARD_REV=,$(REV_FLAGS))
+endif
+# STOCK_EXT_PORT=1: the same for the vendored hub-port driver (idf_ext_port.c:
+# connect debounce + longer reset recovery).
+STOCK_EXT_PORT ?= 0
+ifeq ($(STOCK_EXT_PORT),1)
+REV_FLAGS := $(subst -DA2MEGA_BOARD_REV=,-DA2_STOCK_EXT_PORT -DA2MEGA_BOARD_REV=,$(REV_FLAGS))
+endif
+
 # Source files
 SKETCH = a2fpga_esp32.ino
 CPP_FILES = a2fpga_jtag.cpp usbc_glue.cpp usbhost.cpp usbstorage.cpp

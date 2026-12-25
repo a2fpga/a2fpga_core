@@ -10,6 +10,7 @@
 #include "esp_log.h"
 
 #include "settings.h"
+#include "a2fpga_regs.h"
 
 #define SETTINGS_NVS_NAMESPACE "a2fpga"
 #define SETTINGS_NVS_KEY       "settings"
@@ -20,6 +21,20 @@ static const char *TAG = "settings";
 const uint8_t settings_slot_hw_defaults[8] = { 0, 0, 3, 5, 2, 4, 6, 1 };
 
 static a2_settings_t s_cfg;
+
+uint8_t settings_slot_resolve(uint8_t card, int i)
+{
+    if (card == 0xFF)
+        card = settings_slot_hw_defaults[i];
+    if (card == A2CARD_VIDEX && i != A2CARD_VIDEX_SLOT)
+        card = A2CARD_NONE;
+    return card;
+}
+
+uint8_t settings_slot_effective(int i)
+{
+    return settings_slot_resolve(s_cfg.slot_cards[i], i);
+}
 static bool          s_from_nvs;
 static bool          s_nvs_ready;     /* nvs_flash_init succeeded */
 

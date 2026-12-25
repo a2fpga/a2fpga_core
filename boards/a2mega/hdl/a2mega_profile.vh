@@ -27,7 +27,7 @@
 `endif
 
 // ---- instrumentation ----
-`define A2_INSTR_DEBUG_OVERLAY    1   // DebugOverlay in the clk_pix chain (OUT_PIPE stage; see framebuffer H_TRIGGER_LEAD before removing)
+`define A2_INSTR_DEBUG_OVERLAY    0   // off 12-24: its values are read over the ESP32 debug registers now. ENABLE=0 keeps the pipeline stages (framebuffer H_TRIGGER_LEAD counts through them), so the picture does not move
 `ifdef GS_SOCKET
 `define A2_INSTR_EVENT_LOG        1   // socket bring-up event log (window regs 32-39; 2 BSRAM on the 138B)
 `else

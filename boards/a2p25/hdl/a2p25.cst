@@ -208,6 +208,22 @@ INS_LOC "i_audio_out/IIR_filter/iir_tap_2/m_r_3l" DSP_R19[24][B];
 // to 53. Pinned at the centre of the die (92 x 37), the last hop is at most
 // half the die whatever the placer does (2.7 ns over 32 columns measured,
 // against 5.4 ns over 70 for the unpinned strobe).
+// 12-22: the DP-side relay moved from R16C48 to R18C70. With the relay beside
+// r1 the first hop was 2 columns and the second the whole distance: sample
+// buffer at R3..R4 C83..C89 gave a 5.5 ns net (+0.095 ns, apple_timer build).
+// In six reported rolls the buffer sat at columns 69-89; from C70 the hops
+// are 24 columns from r1 and at most 24 to a buffer anywhere in 46..89.
 INS_LOC "u_aud_stb_r1" R18C46[0][A];
-INS_LOC "u_aud_stb_dp" R16C48[0][A];
+INS_LOC "u_aud_stb_dp" R18C70[0][A];
 INS_LOC "u_aud_stb_cdc" R22C48[0][A];
+
+// HyperRAM CK enable re-timing flop (hyperram_phy_gw5a, CK_MODE 0). hr_ck is
+// pad J11 = IOT1[A], the top-left corner, while the controller settles at
+// columns 60-91. The flop has two legs: p_ck_en -> D on clk_mem posedge to
+// clk_mem_90 negedge (6.94 ns) and Q -> the CK ODDR's D0 on clk_mem_90
+// negedge to posedge (4.63 ns, less 0.5 uncertainty and 0.15 setup). Unpinned,
+// the placer left it beside the controller on one roll in four (12-23, seed
+// 20261223095929: R18C87, 4.5 ns of routing to the pad, -0.886 ns); the
+// passing rolls had it at R26C33 (2.5 ns). Column 20 on the pad's side splits
+// the distance about 1:3, in proportion to the two budgets.
+INS_LOC "i_hr_ctrl/u_phy/g_ck90.ck_en_n90_s0" R3C20[0][A];

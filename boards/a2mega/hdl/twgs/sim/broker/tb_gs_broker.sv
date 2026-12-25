@@ -1033,13 +1033,18 @@ module tb_gs_broker #(
     // what the rules did: a step is paced within three steps of slow rising and fast again
     // within three of its falling; which causes paced a stretch; and the case that must not
     int       n_rule_nat = 0, rule_hi = 0, rule_lo = 0;
-    bit [3:0] rule_seen = '0;            // {slot 6 by its detect bit, slot 5 by its detect bit, slot 6 with the 3.5 drive
+    bit [4:0] rule_seen = '0;            // {$C026/$C027 a moment ago, slot 6 by its detect bit, slot 5 by its detect bit, slot 6 with the 3.5 drive
                                          // selected, CYAREG bit 7 clear}: each as the only cause of a paced step
-    wire [3:0] rule_now = {tr_motor[2] & tr_cyareg[2], tr_motor[1] & tr_cyareg[1], tr_motor[2] & tr_misc[7], ~tr_cyareg[7]};
+    wire [4:0] rule_now = {u_rules_tb.adb_slow, tr_motor[2] & tr_cyareg[2], tr_motor[1] & tr_cyareg[1], tr_motor[2] & tr_misc[7], ~tr_cyareg[7]};
     int       n_rule_free = 0;           // fast steps with slot 5's latch set and its detect bit clear (more than the
                                          // few a change of mode takes: a planted "any latch paces" passed a yes/no check)
     int       n_rule_free6 = 0;          // ... and with slot 6's set, its detect bit clear and the 5.25 drive selected
                                          // (register 9 of a card in slot 6: no rule)
+
+    // the time from one poll of $C027 to the next: the machine's, from the second poll on (the ROM
+    // counts 7500 of them as its time limit for the keyboard micro; in fast mode a poll is 1.96 us)
+    real      t_poll = 0, poll_min = 1e9;
+    int       n_poll = 0;                // polls in a row (less than 19 us apart: the rule's 19.5; 13 us with the FPI held at 1 MHz)
 
     task automatic err(input string s);
         errors++;
@@ -1297,6 +1302,13 @@ module tb_gs_broker #(
                     if (a24[15:0] == 16'hC047 && cls[0] && !irq_n_bus) irq_release();
                 end
                 mach_commit(0, {8'd0, a24}, {31'd0, ~rw_l}, {24'd0, cpu_val}, {31'd0, vp_l});
+                if (a24 == 24'h00C027 && rw_l) begin
+                    if ($realtime - t_poll < 19000.0) begin
+                        n_poll++;
+                        if (n_poll > 1 && $realtime - t_poll < poll_min) poll_min = $realtime - t_poll;
+                    end else n_poll = 0;
+                    t_poll = $realtime;
+                end
             end
             if (trace) $display("[%0t] cyc %0d %s %02h:%04h %s%02h%s%s%s", $realtime, cyc_no,
                                 rw_l ? "R" : "W", bank_l, addr_l, rw_l ? "->" : "<-",
@@ -1990,12 +2002,13 @@ module tb_gs_broker #(
                      n_copy, copy_sum, n_bad == 0 ? "yes" : "NO");
         end
         if (cfg_rules) begin
-            $display("---- speed rules: %0d steps paced by them (causes seen %04b: slot 6 by its detect bit, slot 5 by its detect bit, slot 6 with the 3.5 drive selected, CYAREG bit 7 clear); fast steps with a latch set and no rule: slot 5's %0d, slot 6's %0d",
-                     n_rule_nat, rule_seen, n_rule_free, n_rule_free6);
+            $display("---- speed rules: %0d steps paced by them (causes seen %05b: $C026/$C027 a moment ago, slot 6 by its detect bit, slot 5 by its detect bit, slot 6 with the 3.5 drive selected, CYAREG bit 7 clear); fast steps with a latch set and no rule: slot 5's %0d, slot 6's %0d; polls of $C027 %0.2f us apart or more",
+                     n_rule_nat, rule_seen, n_rule_free, n_rule_free6, poll_min / 1000.0);
             if (do_expect && !cfg_native && !do_reset) begin
-                if (rule_seen != 4'b1111) err($sformatf("+rules: causes that paced a stretch %04b, want all four", rule_seen));
+                if (rule_seen != 5'b11111) err($sformatf("+rules: causes that paced a stretch %05b, want all five", rule_seen));
                 if (n_rule_free6 < 100 && !cfg_toggle) err($sformatf("+rules: %0d fast steps with slot 6's motor latch set, its detect bit clear and the 5.25 drive selected, want 100 or more", n_rule_free6));
                 if (n_rule_free < 100 && !cfg_toggle) err($sformatf("+rules: %0d fast steps with slot 5's motor latch set and its detect bit clear, want 100 or more", n_rule_free));
+                if (!cfg_toggle && (poll_min < 5000.0 || poll_min > 1e8)) err($sformatf("+rules: polls of $C027 %0.2f us apart, want the machine's 5 us or more", poll_min / 1000.0));
                 if (n_rule_ram == 0) err("+rules: no cycle at 00:C0D9 with I/O shadowing inhibited");
                 if (n_rule_ram_set != 0) err($sformatf("+rules: slot 5's motor latch set by RAM at $C0D9 (I/O shadowing inhibited), %0d times", n_rule_ram_set));
                 if (n_rule_nat < 400) err($sformatf("+rules: %0d steps paced by the rules, want 300 or more", n_rule_nat));

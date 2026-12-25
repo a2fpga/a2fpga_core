@@ -38,6 +38,8 @@ module apple_bus #(
     parameter bit GS_AUTODETECT = 1,
     parameter bit BUS_DATA_OUT_ENABLE = 1,
     parameter bit ENABLE_DENOISE = 1,
+    parameter bit ENABLE_CLOCK_SYNC = 0,
+    parameter int PHASE_OFFSET_Q8 = 0,
     parameter int CLOCK_SPEED_HZ = 54_000_000,
     parameter int APPLE_HZ = 14_318_181,
     parameter int CPU_HZ = APPLE_HZ / 14,                   // 1_022_727
@@ -82,7 +84,9 @@ module apple_bus #(
     //   [7]=0, [6]=sw_gs (effective, incl. DIP), [5]=iie fingerprinted,
     //   [4]=gs auto-detected, [3:0]=detection event count (saturating).
     // High nibble reads: 5=auto GS, 4=DIP-forced GS, 2=IIe lockout, 0=none.
-    output [7:0] gs_status_o
+    output [7:0] gs_status_o,
+
+    output sync_lock_o      // clock-sync DPLL lock (0 unless ENABLE_CLOCK_SYNC)
 
 );
 
@@ -93,7 +97,9 @@ module apple_bus #(
 
     a2bus_timing #(
         .CLOCK_SPEED_HZ(CLOCK_SPEED_HZ),
-        .ENABLE_DENOISE(ENABLE_DENOISE)
+        .ENABLE_DENOISE(ENABLE_DENOISE),
+        .ENABLE_CLOCK_SYNC(ENABLE_CLOCK_SYNC),
+        .PHASE_OFFSET_Q8(PHASE_OFFSET_Q8)
     ) a2bus_timing_inst(
         .clk_logic_i(clk_logic_i),
         .a2_phi1_i(a2_phi1_i),
@@ -116,7 +122,12 @@ module apple_bus #(
         .clk_7M_posedge_o(a2bus_if.clk_7M_posedge),
         .clk_7M_negedge_o(a2bus_if.clk_7M_negedge),
         
-        .clk_14M_posedge_o(a2bus_if.clk_14M_posedge)
+        .clk_14M_posedge_o(a2bus_if.clk_14M_posedge),
+        .clk_2M_o(),
+        .clk_2M_posedge_o(),
+        .clk_2M_negedge_o(),
+        .extended_cycle_o(),
+        .sync_lock_o(sync_lock_o)
     );
 
     // data and address latches on input

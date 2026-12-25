@@ -23,7 +23,7 @@
 ;   $C0s1 (r)   STATUS: b7 = busy, b0 = error
 ;   $C0s2 (r/w) COMMAND (0=status 1=read 2=write); write resets buffer ptr
 ;   $C0s3 (r/w) UNIT NUMBER (b7 selects drive 1/2)
-;   $C0s4 (r/w) LOW BYTE OF MEMORY BUFFER (stored only; used by this driver)
+;   $C0s4 (r/w) LOW BYTE OF MEMORY BUFFER (stored only; this driver no longer writes it)
 ;   $C0s5 (r/w) HIGH BYTE OF MEMORY BUFFER
 ;   $C0s6 (r/w) LOW BYTE OF BLOCK NUMBER
 ;   $C0s7 (r/w) HIGH BYTE OF BLOCK NUMBER
@@ -53,10 +53,24 @@ unitnum   = $43
 memblock  = $44
 diskblock = $46
 
-floppy_slot = $C500   ; Disk II boot ROM (slot 5 on a2n20v2-Enhanced;
-                      ; slot 6 is THIS card - jumping there would loop)
+; No image mounted (or button 0 held): don't boot a fixed slot. Resume the
+; Monitor's autostart slot scan (SLOOP at $FABA on the ][+ autostart and IIe
+; ROMs) at the slot BELOW this card, exactly as if this card weren't
+; bootable. SLOOP walks (LOC0) = $Cn00 downward: it decrements LOC1 first,
+; checks the $20/$00/$03/$3C signature, and drops to BASIC at $C0. This used
+; to be "jmp $C500", which crashed to the Monitor whenever slot 5 held
+; anything other than a Disk II (e.g. the Disk II in its usual slot 6).
+; A ROM without that loop (the original ][ Monitor, or anything unexpected)
+; goes to BASIC instead: SLOOP+2 must be DEC LOC1 ($C6).
+SLOOP = $FABA
+BASIC = $E000
+SETVID = $FE93        ; Monitor: output hook (CSW) = COUT1
+SETKBD = $FE89        ; Monitor: input hook (KSW) = KEYIN
+LOC0  = $00
+LOC1  = $01
 OS      = $0801
-BUTTON0 = $C061
+BUTTON0 = $C061       ; Open-Apple (IIe/IIc/IIgs); pushbutton 0 on a ][/][+
+MACHID  = $FBB3       ; Monitor ID: $06 = IIe/IIc/IIgs
 
 PRODOS_NOT_READY = $2F   ; card result: device off-line, storage still coming up
 
@@ -89,43 +103,25 @@ Bootstrap2
  lda #$00
  sta hd_unitnum,x     ; b7=0 => disk 1
  sta hd_command,x     ; STATUS; stays latched across the retries below
- sta diskblock        ; 16-bit retry budget: 65536 polls x ~236 cycles
- sta diskblock+1      ;   = ~15 s at 1 MHz (hdboot re-zeroes $46/$47)
+; While A = 0: the zero-page zeros both ways out of the probe need (hdboot's
+; block-0 READ, BootNext's LOC0). Done here, once, they cost no LDA of their
+; own, which pays for BootNext's SETVID/SETKBD. $00 and $43..$47 are free at
+; this point: this is a boot, never a ProDOS call (that enters with C=1).
+ sta LOC0             ; SLOOP's (LOC0) low byte
+ sta unitnum          ; b7=0 => disk 1
+ sta memblock
+ sta diskblock
+ sta diskblock+1
 statwait
  lda hd_execute,x     ; STATUS is immediate (no busy)
  ror hd_status,x      ; C = error
- bcc hdboot
-; Error. NO_DEVICE ($28): the MCU has finished bringing storage up (or none
-; came) and this unit has nothing -> boot the floppy now. NOT_READY ($2F):
-; storage is still coming up -> keep polling, the way a hard disk card waits
-; for spin-up, unless button 0 (open-apple) is held or the budget runs out.
- lda hd_result,x
- cmp #PRODOS_NOT_READY
- bne BootFloppy
- bit BUTTON0
- bmi BootFloppy
- ldy #40              ; ~200 cycle pause between polls
-- dey
- bne -
- dec diskblock
- bne statwait
- dec diskblock+1
- bne statwait
-
-; no image ready, boot the floppy instead
-BootFloppy
- jmp floppy_slot
+ bcs BootWait         ; no image ready: wait for storage, or boot the next slot
 
 ;======================================
 
 ; image ready: read block 0 from disk 1 to $0800 and jump to it
 ; Pre: X = Slot# << 4, C = 0
-hdboot
- lda #$0
- sta unitnum          ; b7=0 => disk 1
- sta memblock
- sta diskblock
- sta diskblock+1
+hdboot                ; (unitnum/memblock lo/diskblock zeroed in Bootstrap2)
  lda #$8
  sta memblock+1
  lda #$1
@@ -159,7 +155,71 @@ GetSlotInX
 
  plp                  ; restore entry C (and int status)
  bcc Bootstrap2
- ; C=1: fall through to cmdproc for Entrypoint_ProDOS
+ bcs cmdproc          ; C=1 (always, here): Entrypoint_ProDOS
+
+;--------------------------------------
+
+; Boot-only code. It sits mid-ROM so both the STATUS probe (near the top)
+; and xferdone (near the bottom) can reach it with a relative branch; this
+; ROM is position-independent, so it can't JMP to itself.
+
+; STATUS failed. NOT_READY ($2F): the MCU is still bringing storage up ->
+; poll again, the way a hard disk card waits for spin-up. The card ends that
+; state by itself (the MCU's mount pass finishes, no MCU answers, or the
+; gateware backstop expires: hdd.sv storage_settled_i), so the loop needs no
+; budget of its own. Anything else (NO_DEVICE $28): nothing to boot here.
+; Pre: X = Slot# << 4
+BootWait
+ lda hd_result,x
+ cmp #PRODOS_NOT_READY
+ beq statwait
+
+; no bootable image: continue the Monitor's autostart scan below this slot
+; Pre: X = Slot# << 4
+BootNext
+ txa                  ; $n0 -> $Cn
+ lsr
+ lsr
+ lsr
+ lsr
+ ora #$C0
+ sta LOC1             ; SLOOP decrements this before checking a slot
+                      ; (LOC0 = 0 since Bootstrap2)
+; I/O hooks back to the screen and keyboard first. PR#n / IN#n do not jump
+; here: they point the output / input hook (CSW / KSW, or DOS's copies) at
+; $Cn00 and this ROM is entered on the next character printed or read. Left
+; like that, the BASIC the scan ends in prints its prompt (or reads a key)
+; through the hook, re-enters this ROM, scans again and restarts BASIC
+; forever: PR#n to a card with no image froze the machine (josh's ][+
+; 12-24). On a cold boot the Monitor has already done both. SETVID/SETKBD
+; are the same entries on every Monitor; they clobber A/X/Y and write only
+; CSW / KSW and A2L.
+ jsr SETVID
+ jsr SETKBD
+ lda SLOOP+2          ; autostart ROM? (SLOOP: LDY #n / DEC LOC1 = $C6 $01)
+ cmp #$C6
+ bne NoScan
+ jmp SLOOP
+NoScan
+ jmp BASIC
+
+; boot path (C=0 from cmdproc): block 0 is at $0800; run it unless error /
+; button 0
+; Pre: X = Slot# << 4
+BootTail
+ ror hd_status,x      ; C = error
+ bcs BootNext
+; The skip key is only read on a //e-class machine. $C061 is Open-Apple on
+; the IIe/IIc/IIgs (driven, reads clear when up) but game-port pushbutton 0
+; on a ][/][+, which floats HIGH with nothing plugged in: there the skip
+; fired on every boot and the HDD never booted. Monitor ID byte $FBB3 is $06
+; on the IIe/IIc/IIgs, $EA on the ][+, $38 on the original ][.
+ lda MACHID
+ cmp #$06
+ bne +
+ bit BUTTON0          ; Open-Apple held? boot the next slot down instead
+ bmi BootNext
++ jmp OS              ; Pre: X = Slot# << 4
 
 ;--------------------------------------
 
@@ -181,10 +241,8 @@ cmdproc
  sta hd_command,x     ; resets the sector buffer pointer
  lda unitnum
  sta hd_unitnum,x
- lda memblock
- sta hd_memblock,x
- lda memblock+1
- sta hd_memblock+1,x
+; (the card's MEMBLOCK registers $C0s4/5 are not written: the card only
+; stored them and nothing read them back; the 10 bytes pay for BootWait)
  lda diskblock
  sta hd_diskblock,x
  lda diskblock+1
@@ -232,15 +290,7 @@ notwrite
 xferdone
 
  plp                  ; restore C from cmdproc entry
- bcs done
-; boot path (C=0): block 0 is at $0800; run it unless error / button 0
- ror hd_status,x      ; C = error
- bcs BootFloppyB
- bit BUTTON0          ; button 0 pressed? boot the floppy instead
- bmi BootFloppyB
- jmp OS               ; Pre: X = Slot# << 4
-BootFloppyB
- jmp floppy_slot
+ bcc BootTail         ; C=0: boot path
 
 done
  ror hd_status,x      ; C = error

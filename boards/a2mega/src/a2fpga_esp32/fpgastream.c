@@ -1,5 +1,6 @@
 /*
- * fpgastream.c — network bitstream flashing over TCP (bench tool).
+ * fpgastream.c — network bitstream flashing over TCP (bench tool), and the
+ * same for this firmware's own image ("MCU <size>", see mcu_task below).
  *
  * Streams a Gowin .bin into the GW5AT-60's external SPI config flash via
  * the bit-banged JTAG driver (fpga_jtag.c), fed from a socket instead of
@@ -33,6 +34,8 @@
 #include "esp_system.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
+#include "esp_ota_ops.h"
+#include "esp_partition.h"
 #include "lwip/sockets.h"
 
 #include "osd_console.h"
@@ -114,8 +117,9 @@ static bool recv_full(int fd, uint8_t *dst, uint32_t n)
     return true;
 }
 
-/* Read the ASCII header line "FPGA <size>\n" (CR tolerated). */
-static bool recv_header(int fd, uint32_t *size)
+/* Read the ASCII header line "FPGA <size>\n" or "MCU <size>\n" (CR
+ * tolerated). *mcu says which. */
+static bool recv_header(int fd, uint32_t *size, bool *mcu)
 {
     char line[32];
     size_t k = 0;
@@ -130,10 +134,117 @@ static bool recv_header(int fd, uint32_t *size)
     }
     line[k] = 0;
     unsigned long sz = 0;
-    if (sscanf(line, "FPGA %lu", &sz) != 1)
-        return false;
+    *mcu = false;
+    if (sscanf(line, "FPGA %lu", &sz) != 1) {
+        if (sscanf(line, "MCU %lu", &sz) != 1)
+            return false;
+        *mcu = true;
+    }
     *size = (uint32_t)sz;
     return true;
+}
+
+/* ---- "MCU <size>": this firmware's own image, straight into the other OTA
+ * slot. No stick and no menu involved, so a card whose USB host is broken
+ * (or has no stick) can still be given another firmware over the network.
+ * Same checks as fwupdate.c (ESP image magic, ESP32-S3 chip id, fits the
+ * slot, esp_ota_end validates the checksum and hash) before the boot slot
+ * changes; a failed or cut stream leaves the running firmware in charge.
+ *
+ * Writing ESP flash turns the cache off, which a task whose stack is in
+ * PSRAM does not survive, and the listener's stack is in PSRAM. So the
+ * session runs in a short-lived task with an internal stack. */
+#define MCU_MIN_SIZE   (256u * 1024u)
+#define MCU_CHUNK      4096u
+#define MCU_CHIP_ID_S3 0x0009
+
+typedef struct {
+    int fd;
+    uint32_t size;
+    TaskHandle_t waiter;
+    bool restart;
+} mcu_job_t;
+
+static void mcu_task(void *arg)
+{
+    mcu_job_t *j = (mcu_job_t *)arg;
+    int fd = j->fd;
+    uint32_t size = j->size;
+    const char *why = NULL;
+    esp_ota_handle_t h = 0;
+    bool begun = false;
+    uint8_t *buf = (uint8_t *)heap_caps_malloc(MCU_CHUNK, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
+
+    if (!buf)                           why = "NO MEMORY";
+    else if (!target)                   why = "NO OTA PARTITION";
+    else if (size < MCU_MIN_SIZE)       why = "IMAGE TOO SMALL";
+    else if (size > target->size)       why = "IMAGE LARGER THAN OTA SLOT";
+
+    uint32_t done = 0;
+    while (!why && done < size) {
+        uint32_t n = size - done < MCU_CHUNK ? size - done : MCU_CHUNK;
+        if (!recv_full(fd, buf, n)) { why = "SHORT READ"; break; }
+        if (done == 0) {
+            uint16_t chip = (uint16_t)buf[12] | ((uint16_t)buf[13] << 8);
+            if (n < 24 || buf[0] != 0xE9) { why = "NOT AN ESP32 IMAGE"; break; }
+            if (chip != MCU_CHIP_ID_S3) { why = "IMAGE IS NOT FOR ESP32-S3"; break; }
+            osd_log("MCUSTREAM: %luK -> %s", (unsigned long)(size / 1024), target->label);
+            if (esp_ota_begin(target, size, &h) != ESP_OK) { why = "OTA BEGIN FAILED"; break; }
+            begun = true;
+            send_str(fd, "E\n");
+        }
+        if (esp_ota_write(h, buf, n) != ESP_OK) { why = "OTA WRITE FAILED"; break; }
+        done += n;
+        if ((done & 0xFFFF) == 0) {
+            char m[24];
+            snprintf(m, sizeof(m), "P %lu\n", (unsigned long)done);
+            send_str(fd, m);
+        }
+    }
+    if (!why) {
+        begun = false;                  /* esp_ota_end frees the handle either way */
+        esp_err_t e = esp_ota_end(h);   /* validates the image */
+        if (e != ESP_OK)
+            why = e == ESP_ERR_OTA_VALIDATE_FAILED ? "IMAGE VALIDATION FAILED" : "OTA END FAILED";
+        else if (esp_ota_set_boot_partition(target) != ESP_OK)
+            why = "SET BOOT PARTITION FAILED";
+    }
+    if (begun)
+        esp_ota_abort(h);
+    free(buf);
+    if (why) {
+        char m[64];
+        snprintf(m, sizeof(m), "ERR %s\n", why);
+        send_str(fd, m);
+        osd_log("MCUSTREAM: %s", why);
+    } else {
+        send_str(fd, "OK\n");
+        osd_log("MCUSTREAM: INSTALLED IN %s - RESTARTING", target->label);
+        j->restart = true;
+    }
+    xTaskNotifyGive(j->waiter);
+    vTaskDelete(NULL);
+}
+
+static void serve_mcu(int fd, uint32_t size)
+{
+    if (fpgaupdate_state() != FPU_IDLE) {
+        send_str(fd, "ERR UPDATER BUSY\n");
+        return;
+    }
+    mcu_job_t job = { .fd = fd, .size = size, .waiter = xTaskGetCurrentTaskHandle(), .restart = false };
+    if (xTaskCreatePinnedToCore(mcu_task, "mcustream", 6144, &job, 3, NULL, 1) != pdPASS) {
+        send_str(fd, "ERR NO MEMORY\n");
+        return;
+    }
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    if (!job.restart)
+        return;
+    vTaskDelay(pdMS_TO_TICKS(500));      /* flush the OK */
+    close(fd);
+    disk_release_storage();              /* close images, detach the stick's FAT first */
+    esp_restart();
 }
 
 /* ---- header validation (same rules as fpgaupdate check_file) ------------- */
@@ -187,8 +298,13 @@ static bool pull(int fd, uint32_t *hdr_off, uint32_t hdr_len,
 static void serve_one(int fd)
 {
     uint32_t size = 0;
-    if (!recv_header(fd, &size)) {
+    bool mcu = false;
+    if (!recv_header(fd, &size, &mcu)) {
         send_str(fd, "ERR BAD HEADER\n");
+        return;
+    }
+    if (mcu) {
+        serve_mcu(fd, size);
         return;
     }
 

@@ -138,6 +138,8 @@
 #define A2CARD_DISK_II      4
 #define A2CARD_UTHERNET2    5
 #define A2CARD_HDD          6
+#define A2CARD_VIDEX        7   // Videx VideoTerm: Apple ][+ SLOT 3 ONLY
+#define A2CARD_VIDEX_SLOT   3   //   (videx_card.sv enables it nowhere else)
 
 // ---------------------------------------------------------------------------
 // DP link debug readback (0x3C-0x3F, read-only)
